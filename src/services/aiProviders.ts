@@ -4,6 +4,7 @@ import type {
   AIProviderId,
   AIProviderMeta,
   ChatMessage,
+  DiscoveredModel,
   FileMap,
 } from "../types";
 import { normalizePath } from "../utils/fileUtils";
@@ -15,14 +16,6 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
     shortName: "OpenAI",
     placeholder: "sk-...",
     docsUrl: "https://platform.openai.com/api-keys",
-    defaultModel: "gpt-4o-mini",
-    models: [
-      { id: "gpt-4o", label: "GPT-4o" },
-      { id: "gpt-4o-mini", label: "GPT-4o mini" },
-      { id: "gpt-4.1", label: "GPT-4.1" },
-      { id: "gpt-4.1-mini", label: "GPT-4.1 mini" },
-      { id: "o3-mini", label: "o3-mini" },
-    ],
   },
   {
     id: "anthropic",
@@ -30,12 +23,6 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
     shortName: "Claude",
     placeholder: "sk-ant-...",
     docsUrl: "https://console.anthropic.com/settings/keys",
-    defaultModel: "claude-sonnet-4-20250514",
-    models: [
-      { id: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
-      { id: "claude-3-7-sonnet-20250219", label: "Claude 3.7 Sonnet" },
-      { id: "claude-3-5-haiku-20241022", label: "Claude 3.5 Haiku" },
-    ],
   },
   {
     id: "gemini",
@@ -43,12 +30,6 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
     shortName: "Gemini",
     placeholder: "AIza...",
     docsUrl: "https://aistudio.google.com/app/apikey",
-    defaultModel: "gemini-2.5-flash",
-    models: [
-      { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-      { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
-      { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash" },
-    ],
   },
   {
     id: "openrouter",
@@ -56,13 +37,6 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
     shortName: "OpenRouter",
     placeholder: "sk-or-...",
     docsUrl: "https://openrouter.ai/keys",
-    defaultModel: "anthropic/claude-sonnet-4",
-    models: [
-      { id: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4" },
-      { id: "openai/gpt-4o", label: "OpenAI GPT-4o" },
-      { id: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-      { id: "deepseek/deepseek-chat-v3-0324", label: "DeepSeek V3" },
-    ],
   },
   {
     id: "custom",
@@ -70,17 +44,11 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
     shortName: "Custom",
     placeholder: "Optional for local Ollama...",
     docsUrl: "https://ollama.com/",
-    defaultModel: "qwen2.5-coder:7b",
     supportsBaseUrl: true,
-    models: [
-      { id: "qwen2.5-coder:7b", label: "qwen2.5-coder:7b (Ollama)" },
-      { id: "llama3.1:8b", label: "llama3.1:8b (Ollama)" },
-      { id: "deepseek-chat", label: "deepseek-chat" },
-    ],
   },
 ];
 
-const STORAGE_KEY = "code0_ai_config_v1";
+const STORAGE_KEY = "code0_ai_config_v2";
 
 export function getDefaultAIConfig(): AIConfig {
   return {
@@ -93,12 +61,13 @@ export function getDefaultAIConfig(): AIConfig {
       custom: "",
     },
     models: {
-      openai: "gpt-4o-mini",
-      anthropic: "claude-sonnet-4-20250514",
-      gemini: "gemini-2.5-flash",
-      openrouter: "anthropic/claude-sonnet-4",
-      custom: "qwen2.5-coder:7b",
+      openai: "",
+      anthropic: "",
+      gemini: "",
+      openrouter: "",
+      custom: "",
     },
+    discoveredModels: {},
     customBaseUrl: "http://localhost:11434/v1",
     mode: "agent",
     autoApply: false,
@@ -117,6 +86,7 @@ export function loadAIConfig(): AIConfig {
       ...parsed,
       apiKeys: { ...defaults.apiKeys, ...(parsed.apiKeys ?? {}) },
       models: { ...defaults.models, ...(parsed.models ?? {}) },
+      discoveredModels: parsed.discoveredModels ?? {},
     };
   } catch {
     return defaults;
@@ -134,10 +104,236 @@ export function clearStoredAIKeys(): AIConfig {
 }
 
 export function isProviderConfigured(config: AIConfig): boolean {
+  const hasModel = Boolean(config.models[config.provider]?.trim());
+  if (!hasModel) return false;
   if (config.provider === "custom") {
-    return Boolean(config.customBaseUrl.trim() && config.models.custom.trim());
+    return Boolean(config.customBaseUrl.trim());
   }
   return Boolean(config.apiKeys[config.provider]?.trim());
+}
+
+// ---------------------------------------------------------------------------
+// Live API Key Verification & Model Discovery (Zero Hardcoded Model Lists)
+// ---------------------------------------------------------------------------
+const NON_CODING_PATTERNS = [
+  /whisper/i,
+  /\btts\b/i,
+  /dall-e/i,
+  /embedding/i,
+  /moderation/i,
+  /transcribe/i,
+  /realtime/i,
+  /\baudio\b/i,
+  /\bimage\b/i,
+  /imagen/i,
+  /\bveo\b/i,
+  /\bsora\b/i,
+  /babbage/i,
+  /davinci/i,
+  /\baqa\b/i,
+  /search-preview/i,
+];
+
+function scoreCodingRelevance(id: string): number {
+  const lower = id.toLowerCase();
+  if (/codex|coder|sonnet|opus|pro\b|gpt-5|gpt-4\.1|gpt-4o|o3|o4|deepseek-r1|deepseek-v3|qwen.*coder/.test(lower)) {
+    return 3;
+  }
+  if (/claude|gemini|gpt-4|o1|deepseek|qwen|llama|mistral|devstral/.test(lower)) {
+    return 2;
+  }
+  return 1;
+}
+
+function isChatOrCodingModel(id: string): boolean {
+  return !NON_CODING_PATTERNS.some((re) => re.test(id));
+}
+
+export async function verifyAndFetchModels(
+  provider: AIProviderId,
+  apiKey: string,
+  customBaseUrl = ""
+): Promise<DiscoveredModel[]> {
+  const trimmedKey = apiKey.trim();
+
+  if (provider !== "custom" && !trimmedKey) {
+    throw new Error("Please enter an API key first.");
+  }
+
+  if (provider === "openai") {
+    const res = await fetch("https://api.openai.com/v1/models", {
+      headers: { Authorization: `Bearer ${trimmedKey}` },
+    });
+    if (!res.ok) {
+      const msg = await res.text().catch(() => res.statusText);
+      throw new Error(`OpenAI verification failed (${res.status}): ${msg.slice(0, 220)}`);
+    }
+    const json = (await res.json()) as {
+      data?: Array<{ id: string; created?: number }>;
+    };
+    const raw = json.data ?? [];
+    const filtered = raw
+      .filter((m) => m.id && isChatOrCodingModel(m.id))
+      .map<DiscoveredModel>((m) => ({
+        id: m.id,
+        label: m.id,
+        codingPriority: scoreCodingRelevance(m.id),
+      }))
+      .sort((a, b) => {
+        const diff = (b.codingPriority ?? 0) - (a.codingPriority ?? 0);
+        if (diff !== 0) return diff;
+        return a.id.localeCompare(b.id);
+      });
+    if (filtered.length === 0) {
+      throw new Error("Key verified, but no chat/coding models were returned.");
+    }
+    return filtered;
+  }
+
+  if (provider === "anthropic") {
+    const res = await fetch("https://api.anthropic.com/v1/models?limit=100", {
+      headers: {
+        "x-api-key": trimmedKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+    });
+    if (!res.ok) {
+      const msg = await res.text().catch(() => res.statusText);
+      throw new Error(`Anthropic verification failed (${res.status}): ${msg.slice(0, 220)}`);
+    }
+    const json = (await res.json()) as {
+      data?: Array<{ id: string; display_name?: string }>;
+    };
+    const list = (json.data ?? []).map<DiscoveredModel>((m) => ({
+      id: m.id,
+      label: m.display_name ? `${m.display_name} (${m.id})` : m.id,
+      codingPriority: scoreCodingRelevance(m.id),
+    }));
+    if (list.length === 0) {
+      throw new Error("Key verified, but Anthropic returned no models.");
+    }
+    return list;
+  }
+
+  if (provider === "gemini") {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
+        trimmedKey
+      )}&pageSize=100`
+    );
+    if (!res.ok) {
+      const msg = await res.text().catch(() => res.statusText);
+      throw new Error(`Gemini verification failed (${res.status}): ${msg.slice(0, 220)}`);
+    }
+    const json = (await res.json()) as {
+      models?: Array<{
+        name: string;
+        displayName?: string;
+        inputTokenLimit?: number;
+        supportedGenerationMethods?: string[];
+      }>;
+    };
+    const list = (json.models ?? [])
+      .filter(
+        (m) =>
+          m.supportedGenerationMethods?.includes("generateContent") &&
+          isChatOrCodingModel(m.name)
+      )
+      .map<DiscoveredModel>((m) => {
+        const cleanId = m.name.replace(/^models\//, "");
+        return {
+          id: cleanId,
+          label: m.displayName ? `${m.displayName} (${cleanId})` : cleanId,
+          contextLength: m.inputTokenLimit,
+          codingPriority: scoreCodingRelevance(cleanId),
+        };
+      })
+      .sort((a, b) => {
+        const diff = (b.codingPriority ?? 0) - (a.codingPriority ?? 0);
+        if (diff !== 0) return diff;
+        return b.id.localeCompare(a.id);
+      });
+    if (list.length === 0) {
+      throw new Error("Key verified, but no Gemini generateContent models were found.");
+    }
+    return list;
+  }
+
+  if (provider === "openrouter") {
+    // 1. Verify the key itself via OpenRouter auth/key
+    const authRes = await fetch("https://openrouter.ai/api/v1/auth/key", {
+      headers: { Authorization: `Bearer ${trimmedKey}` },
+    });
+    if (!authRes.ok) {
+      const msg = await authRes.text().catch(() => authRes.statusText);
+      throw new Error(`OpenRouter key invalid (${authRes.status}): ${msg.slice(0, 200)}`);
+    }
+    // 2. Fetch live catalog from OpenRouter
+    const res = await fetch("https://openrouter.ai/api/v1/models", {
+      headers: { Authorization: `Bearer ${trimmedKey}` },
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch OpenRouter models (${res.status})`);
+    }
+    const json = (await res.json()) as {
+      data?: Array<{ id: string; name?: string; context_length?: number }>;
+    };
+    const list = (json.data ?? [])
+      .filter((m) => m.id && isChatOrCodingModel(m.id))
+      .map<DiscoveredModel>((m) => ({
+        id: m.id,
+        label: m.name ? `${m.name}` : m.id,
+        contextLength: m.context_length,
+        codingPriority: scoreCodingRelevance(m.id),
+      }))
+      .sort((a, b) => {
+        const diff = (b.codingPriority ?? 0) - (a.codingPriority ?? 0);
+        if (diff !== 0) return diff;
+        return a.id.localeCompare(b.id);
+      });
+    if (list.length === 0) {
+      throw new Error("Key verified, but OpenRouter returned no models.");
+    }
+    return list;
+  }
+
+  // Custom / Ollama OpenAI-compatible endpoint
+  const base = customBaseUrl.trim().replace(/\/+$/, "");
+  if (!base) {
+    throw new Error("Please enter the Base URL (e.g. http://localhost:11434/v1).");
+  }
+  const headers: Record<string, string> = {};
+  if (trimmedKey) headers.Authorization = `Bearer ${trimmedKey}`;
+
+  const res = await fetch(`${base}/models`, { headers });
+  if (!res.ok) {
+    const msg = await res.text().catch(() => res.statusText);
+    throw new Error(`Endpoint verification failed (${res.status}): ${msg.slice(0, 220)}`);
+  }
+  const json = (await res.json()) as {
+    data?: Array<{ id: string }>;
+    models?: Array<{ name?: string; id?: string }>;
+  };
+
+  const rawItems =
+    json.data?.map((m) => m.id) ??
+    json.models?.map((m) => m.id ?? m.name ?? "") ??
+    [];
+
+  const list = rawItems
+    .filter((id): id is string => Boolean(id) && isChatOrCodingModel(id))
+    .map<DiscoveredModel>((id) => ({
+      id,
+      label: id,
+      codingPriority: scoreCodingRelevance(id),
+    }))
+    .sort((a, b) => (b.codingPriority ?? 0) - (a.codingPriority ?? 0));
+
+  if (list.length === 0) {
+    throw new Error("Connected to endpoint, but no models were listed at /models.");
+  }
+  return list;
 }
 
 export function buildSystemPrompt(
@@ -256,8 +452,10 @@ export function parseAIResponse(raw: string): {
     }
   );
 
-  // Hide an incomplete trailing action tag while streaming
-  text = text.replace(/<(?:code0|cloudcode)_(?:file|cmd|delete)[\s\S]*$/i, "\n\n*Writing workspace action...*");
+  text = text.replace(
+    /<(?:code0|cloudcode)_(?:file|cmd|delete)[\s\S]*$/i,
+    "\n\n*Writing workspace action...*"
+  );
 
   return {
     cleanText: text.replace(/\n{3,}/g, "\n\n").trim(),
@@ -286,7 +484,12 @@ export async function streamAICompletion({
 
   if (provider !== "custom" && !apiKey) {
     throw new Error(
-      `No API key configured for ${provider}. Open AI Settings to add your key.`
+      `No API key configured for ${provider}. Open AI Settings to add and verify your key.`
+    );
+  }
+  if (!model) {
+    throw new Error(
+      `No model selected for ${provider}. Open AI Settings, verify your key, and pick a model.`
     );
   }
 
@@ -549,14 +752,4 @@ async function streamGemini({
   }
 
   return accumulated;
-}
-
-export async function testProviderConnection(config: AIConfig): Promise<string> {
-  const result = await streamAICompletion({
-    config,
-    systemPrompt: "Respond with exactly: Connection verified.",
-    history: [{ role: "user", content: "Ping" }],
-    onToken: () => {},
-  });
-  return result.trim() || "Connected";
 }

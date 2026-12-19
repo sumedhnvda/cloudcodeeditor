@@ -1,21 +1,41 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-const isolationHeaders = {
-  "Cross-Origin-Embedder-Policy": "credentialless",
-  "Cross-Origin-Opener-Policy": "same-origin",
-};
+function webcontainerHeadersPlugin(): Plugin {
+  const applyHeaders = (
+    req: { url?: string },
+    res: { setHeader: (k: string, v: string) => void },
+    next: () => void
+  ) => {
+    if (req.url?.startsWith("/webcontainer/connect/")) {
+      res.setHeader("Cross-Origin-Embedder-Policy", "unsafe-none");
+      res.setHeader("Cross-Origin-Opener-Policy", "unsafe-none");
+    } else {
+      res.setHeader("Cross-Origin-Embedder-Policy", "credentialless");
+      res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+    }
+    next();
+  };
+
+  return {
+    name: "code0-webcontainer-headers",
+    configureServer(server) {
+      server.middlewares.use(applyHeaders);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(applyHeaders);
+    },
+  };
+}
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), webcontainerHeadersPlugin()],
   server: {
-    headers: isolationHeaders,
     port: 5173,
     strictPort: false,
   },
   preview: {
-    headers: isolationHeaders,
     port: 4173,
   },
   optimizeDeps: {

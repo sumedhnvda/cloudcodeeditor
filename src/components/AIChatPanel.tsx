@@ -203,7 +203,7 @@ export const AIChatPanel: React.FC<AIChatPanelProps> = ({
             {providerMeta.shortName}
           </span>
           <span className="text-slate-500 font-mono truncate">
-            {config.models[config.provider]}
+            {config.models[config.provider] || "Verify key to pick model"}
           </span>
         </div>
         <button
@@ -211,7 +211,7 @@ export const AIChatPanel: React.FC<AIChatPanelProps> = ({
           onClick={onOpenSettings}
           className="text-indigo-400 hover:text-indigo-300 font-medium shrink-0 ml-2"
         >
-          {configured ? "Change key" : "Add API key"}
+          {configured ? "Switch model" : "Add API key"}
         </button>
       </div>
 

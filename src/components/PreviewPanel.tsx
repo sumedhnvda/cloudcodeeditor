@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Check,
+  ChevronDown,
   ExternalLink,
   Globe,
   Home,
@@ -79,6 +81,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
   ]);
   const [activeTabId, setActiveTabId] = useState<string>("tab-main");
   const [pathInput, setPathInput] = useState<string>("/");
+  const [portMenuOpen, setPortMenuOpen] = useState(false);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
@@ -455,18 +458,41 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
         </div>
 
         {activeTab.kind === "server" && servers.length > 0 && (
-          <select
-            value={currentServer?.port ?? ""}
-            onChange={(e) => handleChangeTabPort(Number(e.target.value))}
-            aria-label="Active preview port"
-            className="bg-[#151924] text-emerald-300 border border-emerald-500/25 rounded px-1 py-0.5 text-[11px] font-mono outline-none shrink-0"
-          >
-            {servers.map((s) => (
-              <option key={s.port} value={s.port}>
-                :{s.port}
-              </option>
-            ))}
-          </select>
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setPortMenuOpen((o) => !o)}
+              className="ide-btn inline-flex items-center gap-1 bg-[#151924] text-emerald-300 border border-emerald-500/25 rounded px-1.5 py-0.5 text-[11px] font-mono"
+              title="Switch active preview port"
+            >
+              :{currentServer?.port}
+              {servers.length > 1 && <ChevronDown className="w-3 h-3" />}
+            </button>
+            {portMenuOpen && servers.length > 1 && (
+              <div className="absolute left-0 top-full mt-1 z-30 min-w-[92px] rounded-lg bg-[#121622] border border-white/10 shadow-xl py-1">
+                {servers.map((s) => (
+                  <button
+                    key={s.port}
+                    type="button"
+                    onClick={() => {
+                      handleChangeTabPort(s.port);
+                      setPortMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] font-mono ${
+                      s.port === currentServer?.port
+                        ? "bg-indigo-500/18 text-emerald-300"
+                        : "text-slate-300 hover:bg-white/[0.06]"
+                    }`}
+                  >
+                    <span>:{s.port}</span>
+                    {s.port === currentServer?.port && (
+                      <Check className="w-3 h-3 text-emerald-400" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         {/* URL bar */}
@@ -517,8 +543,8 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
           <a
             href={iframeSrc}
             target="_blank"
-            rel="noreferrer"
-            title="Open in new browser window"
+            rel="opener"
+            title="Open in new browser tab"
             className="ide-btn p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-white/[0.06] shrink-0"
           >
             <ExternalLink className="w-3.5 h-3.5" />

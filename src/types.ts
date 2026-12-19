@@ -38,14 +38,19 @@ export type AIProviderId =
   | "openrouter"
   | "custom";
 
+export interface DiscoveredModel {
+  id: string;
+  label: string;
+  contextLength?: number;
+  codingPriority?: number;
+}
+
 export interface AIProviderMeta {
   id: AIProviderId;
   name: string;
   shortName: string;
   placeholder: string;
   docsUrl: string;
-  defaultModel: string;
-  models: { id: string; label: string }[];
   supportsBaseUrl?: boolean;
 }
 
@@ -53,6 +58,7 @@ export interface AIConfig {
   provider: AIProviderId;
   apiKeys: Record<AIProviderId, string>;
   models: Record<AIProviderId, string>;
+  discoveredModels: Partial<Record<AIProviderId, DiscoveredModel[]>>;
   customBaseUrl: string;
   mode: "agent" | "mentor";
   autoApply: boolean;
