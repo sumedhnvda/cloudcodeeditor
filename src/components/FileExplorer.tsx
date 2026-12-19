@@ -31,6 +31,7 @@ interface FileExplorerProps {
   onSyncFromSandbox: () => void;
   onDownloadZip: () => void;
   isSyncing?: boolean;
+  workspaceLabel?: string;
 }
 
 export const FileExplorer: React.FC<FileExplorerProps> = ({
@@ -47,6 +48,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   onSyncFromSandbox,
   onDownloadZip,
   isSyncing = false,
+  workspaceLabel = "Session VFS",
 }) => {
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(["public", "src"])
@@ -402,7 +404,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       {/* Footer info */}
       <div className="px-3 py-2 border-t border-white/[0.06] text-[11px] text-slate-500 flex items-center justify-between">
         <span className="tabular-nums">{Object.keys(files).length} files</span>
-        <span>Session VFS</span>
+        <span className="truncate ml-2">{workspaceLabel}</span>
       </div>
     </aside>
   );

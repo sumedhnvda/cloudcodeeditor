@@ -1,75 +1,63 @@
-# CloudCode — In-Browser AI Code Editor & Sandbox
+# Code0 — In-Browser Polyglot & Remote Linux AI IDE
 
-> Zero-backend, browser-native AI IDE powered by **WebContainers** (`@webcontainer/api`), **Monaco Editor**, **XTerm.js**, and **BYOK (Bring Your Own Key)** multi-provider AI coding agents.
+**Live at [code.sumedhnavuda.com](https://code.sumedhnavuda.com)**
 
-Everything executes **inside your browser tab** in an ephemeral, isolated Node.js sandbox — no Docker containers, no cloud backend, no remote server compute required. Packages you install with `npm install` live strictly inside that browser session.
+Code0 is a zero-backend, browser-native AI IDE that runs **7+ programming languages directly inside Chrome** via **WebContainers + WebAssembly** — and also lets you **connect your own Linux server over SSH** to edit files and run a real Linux bash PTY right from the browser.
 
 ---
 
-## Features
+## Highlights
 
-- **Isolated In-Browser Compute (WebContainers)**
-  - Real Node.js runtime, `npm`, and interactive `jsh` shell running inside Chrome/Chromium via WebAssembly + `SharedArrayBuffer`.
-  - Session-isolated filesystem: anything you install or run stays inside the current tab session.
-  - Automatic dev-server detection (`server-ready` / `port` events) with live iframe preview and responsive viewport switcher (Desktop / Tablet / Mobile).
-  - Automatic preview error forwarding with one-click **Fix with AI**.
-- **VS Code–Grade Editor & Workspace**
-  - Locally bundled **Monaco Editor** (zero CDN dependency) with syntax highlighting, IntelliSense, formatting, custom dark/light themes, multi-tab management, breadcrumbs, and `Ctrl/⌘+S` auto-sync.
-  - Full **File Explorer** with nested folders, create/rename/delete, search filter, local file upload, WebContainer sync, and one-click **Download as ZIP**.
-  - **Quick Open** (`Ctrl/⌘+P`), resizable split panes, and keyboard toggles (`Ctrl/⌘+B` Explorer, `Ctrl/⌘+J` Terminal, `Ctrl/⌘+L` AI Panel).
-- **Starter Sandbox Templates**
-  - **Full-Stack Node Web App** — instant zero-install Node.js HTTP server + REST API + live frontend.
-  - **React + Vite App** — full Vite HMR + React 18 installed and built directly inside the browser.
-  - **Express REST API** — Express server with interactive JSON endpoints.
-  - **Node.js Script Playground** — fast CLI & algorithm experimentation.
+- **Zero-Backend In-Browser Execution (7+ Languages)**
+  - **JavaScript / Node.js v24 & TypeScript** — Full isolated Node.js runtime, `npm install`, React/Vite/Express dev servers, and interactive `jsh` shell via **WebContainers** (`@webcontainer/api`).
+  - **Python 3.12** — Full CPython runtime via **Pyodide WASM** with workspace module imports and session-isolated **`micropip`** package installation (`# pip: pkg1, pkg2`).
+  - **SQLite 3** — In-browser SQL database (`sql.js` WASM) with persistent session tables and formatted ASCII query tables.
+  - **Ruby 3.3** — CRuby + stdlib in WebAssembly (`@ruby/wasm-wasi`).
+  - **PHP 8** — PHP runtime in WebAssembly (`php-wasm`) with automatic HTML live preview.
+  - **Lua 5.4** — Native Lua 5.4 engine in WebAssembly (`wasmoon`).
+  - **HTML / CSS / WebAssembly** — Instant live preview with Desktop / Tablet / Mobile viewports.
+- **Bring Your Own Linux Server (Remote Linux / SSH Mode)**
+  - Run our single-file, zero-dependency Linux agent ([public/code0-agent.mjs](public/code0-agent.mjs)) on any VPS, EC2, homelab, or local Linux machine.
+  - Works securely over standard SSH port forwarding (`ssh -L 8787:127.0.0.1:8787 user@server`) or HTTPS / Tailscale / Cloudflare Tunnel.
+  - Unlocks full native Linux compilers and tools (`gcc`, `g++`, `go`, `rustc`, `java`, `python3`, `docker`, etc.) inside Code0's Explorer, Monaco Editor, interactive PTY Terminal, and AI Agent.
+- **Full-System Dark & White Theme + Auto-Save**
+  - Seamless Dark and White (Light) theme across the entire IDE (Explorer, Editor, XTerm Terminal, Preview chrome, AI panel, and modals).
+  - Toggleable **Auto-Save** (`Ctrl/⌘+S` manual save also supported) syncing automatically to either WebContainer or your connected Linux server.
 - **BYOK Multi-Provider AI Coding Agent**
-  - Bring your own API key — keys are stored strictly in browser `localStorage` and talk directly to your chosen provider.
-  - Supports **OpenAI**, **Anthropic Claude**, **Google Gemini**, **OpenRouter**, and **Custom OpenAI-Compatible endpoints** (including local **Ollama**).
-  - **Agent Mode**: Reads your workspace files and terminal output, streams structured file edits (`write_file`, `delete_file`) and shell commands (`npm install ...`) with reviewable action cards or optional Auto-Apply.
-  - **Mentor Mode**: Guides you with progressive hints and explanations without spoiling the whole solution.
+  - Bring your own API key (stored strictly in browser `localStorage`) for **OpenAI**, **Anthropic Claude**, **Google Gemini**, **OpenRouter**, or **Custom OpenAI-Compatible / local Ollama** endpoints.
+  - **Agent Mode** writes files and runs commands directly in your browser sandbox or connected Linux server; **Mentor Mode** guides with progressive hints.
 
 ---
 
-## Getting Started
+## Quick Start (Local Development)
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open the local URL printed by Vite (default `http://localhost:5173`) in Chrome or Edge.
+Open `http://localhost:5173` in Chrome or Edge.
 
-### Production Build
+### Connect Your Own Linux Server (SSH)
+
+1. Forward port `8787` over SSH:
+   ```bash
+   ssh -L 8787:127.0.0.1:8787 user@your-linux-server
+   ```
+2. Start the zero-dependency Code0 agent on your server (requires Node.js 18+):
+   ```bash
+   curl -fsSL https://code.sumedhnavuda.com/code0-agent.mjs -o code0-agent.mjs
+   node code0-agent.mjs --dir ~/my-project
+   ```
+3. In Code0, click **Linux SSH**, enter `http://127.0.0.1:8787`, and paste the printed Access Token.
+
+---
+
+## Production Build & COOP/COEP Headers
 
 ```bash
 npm run build
 npm run preview
 ```
 
----
-
-## Deployment Notes (COOP / COEP Headers)
-
-WebContainers require Cross-Origin Isolation (`SharedArrayBuffer`). This repository includes ready-to-use header configs for common static hosts:
-
-- **Vite dev & preview**: configured in `vite.config.ts`
-- **Vercel**: `vercel.json`
-- **Netlify**: `netlify.toml`
-- **Cloudflare Pages**: `public/_headers`
-
-Required HTTP headers:
-
-```http
-Cross-Origin-Opener-Policy: same-origin
-Cross-Origin-Embedder-Policy: credentialless
-```
-
----
-
-## Tech Stack
-
-- **Frontend**: React 19, TypeScript, Vite 6, Tailwind CSS v4
-- **In-Browser Sandbox**: `@webcontainer/api`
-- **Code Editor**: `monaco-editor` + `@monaco-editor/react`
-- **Terminal**: `@xterm/xterm` + `@xterm/addon-fit` + `@xterm/addon-web-links`
-- **Icons & Notifications**: `lucide-react`, `sonner`, `jszip`
+Cross-Origin Isolation headers (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`) are pre-configured in `vite.config.ts`, `vercel.json`, `netlify.toml`, and `public/_headers`.

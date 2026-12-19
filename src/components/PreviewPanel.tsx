@@ -19,6 +19,8 @@ interface PreviewPanelProps {
   onSelectPort: (port: number) => void;
   sandboxStatus: SandboxStatus;
   files: FileMap;
+  customHtmlPreview: { title: string; html: string } | null;
+  onClearCustomPreview: () => void;
   previewError: string | null;
   onDismissError: () => void;
   onFixErrorWithAI: (errorText: string) => void;
@@ -34,6 +36,8 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
   onSelectPort,
   sandboxStatus,
   files,
+  customHtmlPreview,
+  onClearCustomPreview,
   previewError,
   onDismissError,
   onFixErrorWithAI,
@@ -49,7 +53,6 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
     return servers.find((s) => s.port === activePort) ?? servers[0];
   }, [servers, activePort]);
 
-  // Fallback static srcDoc if sandbox cannot boot (e.g., COOP/COEP missing)
   const fallbackSrcDoc = useMemo(() => {
     if (sandboxStatus !== "unsupported" && sandboxStatus !== "error") return null;
     const htmlKey =
@@ -114,38 +117,56 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
           <RefreshCw className="w-3.5 h-3.5" />
         </button>
 
-        {/* Port selector */}
-        {servers.length > 0 && (
-          <select
-            value={activeServer?.port ?? ""}
-            onChange={(e) => onSelectPort(Number(e.target.value))}
-            aria-label="Active preview port"
-            className="bg-[#151924] text-emerald-300 border border-emerald-500/25 rounded px-1.5 py-1 text-[11px] font-mono outline-none"
-          >
-            {servers.map((s) => (
-              <option key={s.port} value={s.port}>
-                :{s.port}
-              </option>
-            ))}
-          </select>
-        )}
-
-        {/* URL bar */}
-        <form onSubmit={handleNavigate} className="flex-1 min-w-0">
-          <div className="flex items-center gap-1.5 bg-[#151924] border border-white/[0.07] focus-within:border-indigo-500/60 rounded-md px-2.5 h-6">
-            <Globe className="w-3 h-3 text-slate-500 shrink-0" />
-            <span className="text-[11px] text-slate-500 font-mono shrink-0 hidden sm:inline">
-              {activeServer ? `localhost:${activeServer.port}` : "sandbox"}
+        {customHtmlPreview ? (
+          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/25 truncate">
+              {customHtmlPreview.title}
             </span>
-            <input
-              type="text"
-              value={pathInput}
-              onChange={(e) => setPathInput(e.target.value)}
-              className="flex-1 min-w-0 bg-transparent text-[11.5px] font-mono text-slate-200 outline-none"
-              placeholder="/"
-            />
+            <button
+              type="button"
+              onClick={onClearCustomPreview}
+              className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-white/[0.06]"
+              title="Return to dev server preview"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
-        </form>
+        ) : (
+          <>
+            {servers.length > 0 && (
+              <select
+                value={activeServer?.port ?? ""}
+                onChange={(e) => onSelectPort(Number(e.target.value))}
+                aria-label="Active preview port"
+                className="bg-[#151924] text-emerald-300 border border-emerald-500/25 rounded px-1.5 py-1 text-[11px] font-mono outline-none"
+              >
+                {servers.map((s) => (
+                  <option key={s.port} value={s.port}>
+                    :{s.port}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <form onSubmit={handleNavigate} className="flex-1 min-w-0">
+              <div className="flex items-center gap-1.5 bg-[#151924] border border-white/[0.07] focus-within:border-indigo-500/60 rounded-md px-2 h-6 overflow-hidden">
+                <Globe className="w-3 h-3 text-slate-500 shrink-0" />
+                <input
+                  type="text"
+                  value={pathInput}
+                  onChange={(e) => setPathInput(e.target.value)}
+                  className="flex-1 min-w-0 w-full bg-transparent text-[11.5px] font-mono text-slate-200 outline-none truncate"
+                  placeholder="/"
+                  title={
+                    activeServer
+                      ? `http://localhost:${activeServer.port}${pathInput}`
+                      : "Preview path"
+                  }
+                />
+              </div>
+            </form>
+          </>
+        )}
 
         {/* Responsive viewport buttons */}
         <div className="hidden md:flex items-center bg-[#151924] rounded-md p-0.5 border border-white/[0.06]">
@@ -172,7 +193,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
           ))}
         </div>
 
-        {iframeSrc && (
+        {iframeSrc && !customHtmlPreview && (
           <a
             href={iframeSrc}
             target="_blank"
@@ -216,7 +237,17 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
 
       {/* Preview stage */}
       <div className="flex-1 min-h-0 flex items-center justify-center bg-[#080a0f] overflow-auto">
-        {iframeSrc ? (
+        {customHtmlPreview ? (
+          <div style={{ width: frameWidth }} className="h-full">
+            <iframe
+              key={`wasm-html-${reloadNonce}`}
+              srcDoc={customHtmlPreview.html}
+              title={customHtmlPreview.title}
+              sandbox="allow-scripts allow-forms"
+              className="w-full h-full bg-white border-0"
+            />
+          </div>
+        ) : iframeSrc ? (
           <div
             style={{ width: frameWidth }}
             className={`h-full transition-[width] duration-200 ${
@@ -228,7 +259,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
             <iframe
               key={`${iframeSrc}-${reloadNonce}`}
               src={iframeSrc}
-              title="CloudCode Live Preview"
+              title="Code0 Live Preview"
               className="w-full h-full bg-white border-0"
               allow="cross-origin-isolated"
             />
@@ -254,8 +285,8 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
                     : "Mounting workspace & starting dev server..."}
                 </p>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  An isolated Node.js runtime is initializing right inside your
-                  browser tab.
+                  An isolated Node.js + WASM polyglot runtime is initializing in
+                  your browser tab.
                 </p>
               </>
             ) : (
@@ -264,12 +295,12 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
                   <Globe className="w-5 h-5 text-slate-400" />
                 </div>
                 <p className="text-sm font-medium text-slate-200 mb-1">
-                  No dev server listening yet
+                  Ready for live output
                 </p>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  Start a server in the terminal (for example{" "}
-                  <code className="text-indigo-300">npm run dev</code>) and its
-                  live preview will appear here automatically.
+                  Start a dev server (e.g.{" "}
+                  <code className="text-indigo-300">npm run dev</code>) or run a
+                  PHP HTML script to see live rendered output here.
                 </p>
               </>
             )}

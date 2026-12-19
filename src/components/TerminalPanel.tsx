@@ -14,12 +14,18 @@ import type { WebContainer, WebContainerProcess } from "@webcontainer/api";
 import {
   Play,
   RotateCcw,
+  Server,
   Sparkles,
   Terminal as TerminalIcon,
   Trash2,
 } from "lucide-react";
 import type { SandboxStatus } from "../types";
 import { spawnInteractiveShell } from "../services/webcontainer";
+import {
+  buildRemoteTerminalWsUrl,
+  type RemoteServerConfig,
+  type RemoteServerHealth,
+} from "../services/remoteLinux";
 
 export interface TerminalHandle {
   runCommand: (command: string) => void;
@@ -31,11 +37,63 @@ export interface TerminalHandle {
 }
 
 interface TerminalPanelProps {
+  workspaceMode: "browser" | "remote";
   webcontainer: WebContainer | null;
   sandboxStatus: SandboxStatus;
+  remoteConfig: RemoteServerConfig | null;
+  remoteHealth: RemoteServerHealth | null;
+  theme: "dark" | "light";
   startCommand?: string;
   onAskAIFixTerminal: (recentOutput: string) => void;
 }
+
+const DARK_XTERM_THEME = {
+  background: "#0a0c12",
+  foreground: "#d8dee9",
+  cursor: "#818cf8",
+  cursorAccent: "#0a0c12",
+  selectionBackground: "rgba(99, 102, 241, 0.35)",
+  black: "#1e2433",
+  red: "#f87171",
+  green: "#34d399",
+  yellow: "#fbbf24",
+  blue: "#60a5fa",
+  magenta: "#c084fc",
+  cyan: "#38bdf8",
+  white: "#e2e8f0",
+  brightBlack: "#475569",
+  brightRed: "#fca5a5",
+  brightGreen: "#6ee7b7",
+  brightYellow: "#fde68a",
+  brightBlue: "#93c5fd",
+  brightMagenta: "#d8b4fe",
+  brightCyan: "#7dd3fc",
+  brightWhite: "#f8fafc",
+};
+
+const LIGHT_XTERM_THEME = {
+  background: "#ffffff",
+  foreground: "#0f172a",
+  cursor: "#4f46e5",
+  cursorAccent: "#ffffff",
+  selectionBackground: "rgba(79, 70, 229, 0.2)",
+  black: "#0f172a",
+  red: "#dc2626",
+  green: "#059669",
+  yellow: "#b45309",
+  blue: "#2563eb",
+  magenta: "#7c3aed",
+  cyan: "#0284c7",
+  white: "#f8fafc",
+  brightBlack: "#64748b",
+  brightRed: "#ef4444",
+  brightGreen: "#10b981",
+  brightYellow: "#d97706",
+  brightBlue: "#3b82f6",
+  brightMagenta: "#8b5cf6",
+  brightCyan: "#06b6d4",
+  brightWhite: "#ffffff",
+};
 
 function stripAnsi(input: string): string {
   // eslint-disable-next-line no-control-regex
@@ -43,14 +101,31 @@ function stripAnsi(input: string): string {
 }
 
 export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
-  ({ webcontainer, sandboxStatus, startCommand, onAskAIFixTerminal }, ref) => {
+  (
+    {
+      workspaceMode,
+      webcontainer,
+      sandboxStatus,
+      remoteConfig,
+      remoteHealth,
+      theme,
+      startCommand,
+      onAskAIFixTerminal,
+    },
+    ref
+  ) => {
     const containerRef = useRef<HTMLDivElement>(null);
     const xtermRef = useRef<XTerm | null>(null);
     const fitRef = useRef<FitAddon | null>(null);
     const shellProcessRef = useRef<WebContainerProcess | null>(null);
     const writerRef = useRef<WritableStreamDefaultWriter<string> | null>(null);
+    const wsRef = useRef<WebSocket | null>(null);
     const outputBufferRef = useRef<string>("");
     const [shellReady, setShellReady] = useState(false);
+    const [remoteConnected, setRemoteConnected] = useState(false);
+
+    const workspaceModeRef = useRef(workspaceMode);
+    workspaceModeRef.current = workspaceMode;
 
     const appendBuffer = useCallback((chunk: string) => {
       outputBufferRef.current = (outputBufferRef.current + stripAnsi(chunk)).slice(
@@ -58,7 +133,7 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
       );
     }, []);
 
-    // Initialize xterm instance once
+    // Initialize xterm once
     useEffect(() => {
       const el = containerRef.current;
       if (!el) return;
@@ -70,29 +145,7 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
           '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
         fontSize: 12.5,
         lineHeight: 1.38,
-        theme: {
-          background: "#0a0c12",
-          foreground: "#d8dee9",
-          cursor: "#818cf8",
-          cursorAccent: "#0a0c12",
-          selectionBackground: "rgba(99, 102, 241, 0.35)",
-          black: "#1e2433",
-          red: "#f87171",
-          green: "#34d399",
-          yellow: "#fbbf24",
-          blue: "#60a5fa",
-          magenta: "#c084fc",
-          cyan: "#38bdf8",
-          white: "#e2e8f0",
-          brightBlack: "#475569",
-          brightRed: "#fca5a5",
-          brightGreen: "#6ee7b7",
-          brightYellow: "#fde68a",
-          brightBlue: "#93c5fd",
-          brightMagenta: "#d8b4fe",
-          brightCyan: "#7dd3fc",
-          brightWhite: "#f8fafc",
-        },
+        theme: theme === "light" ? LIGHT_XTERM_THEME : DARK_XTERM_THEME,
       });
 
       const fitAddon = new FitAddon();
@@ -103,11 +156,11 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
       try {
         fitAddon.fit();
       } catch {
-        // Container may have zero size on initial mount
+        // Ignore zero-size mount
       }
 
       term.writeln(
-        "\x1b[38;5;105mCloudCode Sandbox Shell\x1b[0m \x1b[90m— isolated in-browser Node.js runtime\x1b[0m"
+        "\x1b[36mCode0 Terminal\x1b[0m \x1b[90m— WebContainer + Polyglot WASM + Remote Linux SSH\x1b[0m"
       );
 
       xtermRef.current = term;
@@ -116,7 +169,17 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
       const observer = new ResizeObserver(() => {
         try {
           fitAddon.fit();
-          if (shellProcessRef.current) {
+          if (workspaceModeRef.current === "remote") {
+            if (wsRef.current?.readyState === WebSocket.OPEN) {
+              wsRef.current.send(
+                JSON.stringify({
+                  type: "resize",
+                  cols: term.cols,
+                  rows: term.rows,
+                })
+              );
+            }
+          } else if (shellProcessRef.current) {
             shellProcessRef.current.resize({
               cols: term.cols,
               rows: term.rows,
@@ -134,12 +197,18 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
         xtermRef.current = null;
         fitRef.current = null;
       };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const startShell = useCallback(async () => {
-      if (!webcontainer || !xtermRef.current) return;
+    // Sync Dark/Light theme dynamically on xterm
+    useEffect(() => {
+      if (xtermRef.current) {
+        xtermRef.current.options.theme =
+          theme === "light" ? LIGHT_XTERM_THEME : DARK_XTERM_THEME;
+      }
+    }, [theme]);
 
-      // Tear down previous shell if any
+    const teardownBrowserShell = useCallback(() => {
       try {
         writerRef.current?.releaseLock();
       } catch {
@@ -153,6 +222,23 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
       writerRef.current = null;
       shellProcessRef.current = null;
       setShellReady(false);
+    }, []);
+
+    const teardownRemoteWs = useCallback(() => {
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // Ignore
+        }
+        wsRef.current = null;
+      }
+      setRemoteConnected(false);
+    }, []);
+
+    const startBrowserShell = useCallback(async () => {
+      if (!webcontainer || !xtermRef.current) return;
+      teardownBrowserShell();
 
       const term = xtermRef.current;
       const shell = await spawnInteractiveShell(
@@ -171,33 +257,114 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
         })
       );
 
-      const writer = shell.input.getWriter();
-      writerRef.current = writer;
+      writerRef.current = shell.input.getWriter();
       setShellReady(true);
-    }, [webcontainer, appendBuffer]);
+    }, [webcontainer, appendBuffer, teardownBrowserShell]);
 
-    // Connect user keyboard input to current shell writer
+    const startRemoteShell = useCallback(() => {
+      if (!remoteConfig || !xtermRef.current) return;
+      teardownRemoteWs();
+
+      const term = xtermRef.current;
+      const wsUrl = buildRemoteTerminalWsUrl(
+        remoteConfig,
+        term.cols || 90,
+        term.rows || 22
+      );
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        setRemoteConnected(true);
+        term.writeln(
+          `\r\n\x1b[32m[remote]\x1b[0m Connected to Linux shell on \x1b[1m${
+            remoteHealth?.hostname || remoteConfig.url
+          }\x1b[0m`
+        );
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as {
+            type: string;
+            data?: string;
+          };
+          if (msg.type === "output" && msg.data) {
+            term.write(msg.data);
+            appendBuffer(msg.data);
+          }
+        } catch {
+          // Ignore malformed message
+        }
+      };
+
+      ws.onclose = () => {
+        setRemoteConnected(false);
+      };
+
+      ws.onerror = () => {
+        setRemoteConnected(false);
+        term.writeln(
+          "\r\n\x1b[31m[remote]\x1b[0m Terminal WebSocket error. Check agent connection."
+        );
+      };
+    }, [remoteConfig, remoteHealth, appendBuffer, teardownRemoteWs]);
+
+    // Wire keyboard input to active backend (browser jsh OR remote Linux PTY)
     useEffect(() => {
       const term = xtermRef.current;
       if (!term) return;
       const disposable = term.onData((data) => {
-        writerRef.current?.write(data);
+        if (workspaceModeRef.current === "remote") {
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: "input", data }));
+          }
+        } else {
+          writerRef.current?.write(data);
+        }
       });
       return () => disposable.dispose();
-    }, [shellReady]);
+    }, [shellReady, remoteConnected]);
 
-    // Boot shell whenever webcontainer becomes ready
+    // Switch active terminal transport when workspaceMode changes
     useEffect(() => {
-      if (webcontainer && sandboxStatus === "ready" && !shellProcessRef.current) {
-        void startShell();
+      if (workspaceMode === "remote") {
+        teardownBrowserShell();
+        if (remoteConfig) {
+          startRemoteShell();
+        }
+      } else {
+        teardownRemoteWs();
+        if (webcontainer && sandboxStatus === "ready" && !shellProcessRef.current) {
+          void startBrowserShell();
+        }
       }
-    }, [webcontainer, sandboxStatus, startShell]);
+    }, [
+      workspaceMode,
+      webcontainer,
+      sandboxStatus,
+      remoteConfig,
+      startBrowserShell,
+      startRemoteShell,
+      teardownBrowserShell,
+      teardownRemoteWs,
+    ]);
 
     useImperativeHandle(
       ref,
       () => ({
         runCommand(command: string) {
-          if (writerRef.current) {
+          if (workspaceModeRef.current === "remote") {
+            if (wsRef.current?.readyState === WebSocket.OPEN) {
+              wsRef.current.send(
+                JSON.stringify({ type: "input", data: `${command}\r` })
+              );
+            } else {
+              xtermRef.current?.writeln(
+                `\x1b[33m[remote]\x1b[0m Shell disconnected — cannot run: ${command}`
+              );
+            }
+          } else if (writerRef.current) {
             writerRef.current.write(`${command}\r`);
           } else {
             xtermRef.current?.writeln(
@@ -210,7 +377,7 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
           outputBufferRef.current = "";
         },
         writeNotice(text: string) {
-          xtermRef.current?.writeln(`\x1b[36m[sandbox]\x1b[0m ${text}`);
+          xtermRef.current?.writeln(`\x1b[36m[code0]\x1b[0m ${text}`);
         },
         writeRaw(text: string) {
           xtermRef.current?.write(text);
@@ -220,34 +387,52 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
           return outputBufferRef.current;
         },
         restartShell() {
-          xtermRef.current?.writeln(
-            "\r\n\x1b[33m[sandbox]\x1b[0m Restarting shell session..."
-          );
-          void startShell();
+          if (workspaceModeRef.current === "remote") {
+            xtermRef.current?.writeln(
+              "\r\n\x1b[33m[remote]\x1b[0m Reconnecting Linux shell..."
+            );
+            startRemoteShell();
+          } else {
+            xtermRef.current?.writeln(
+              "\r\n\x1b[33m[sandbox]\x1b[0m Restarting shell session..."
+            );
+            void startBrowserShell();
+          }
         },
       }),
-      [startShell]
+      [appendBuffer, startBrowserShell, startRemoteShell]
     );
+
+    const isReady = workspaceMode === "remote" ? remoteConnected : shellReady;
 
     return (
       <div className="flex flex-col h-full bg-[#0a0c12] border-t border-white/[0.06]">
         {/* Header bar */}
         <div className="flex items-center justify-between gap-2 px-3 h-8 bg-[#0e1118] border-b border-white/[0.06] shrink-0 select-none overflow-hidden">
           <div className="flex items-center gap-2 min-w-0">
-            <TerminalIcon className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            {workspaceMode === "remote" ? (
+              <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <TerminalIcon className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            )}
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300 shrink-0">
-              Terminal
+              {workspaceMode === "remote" ? "Linux SSH" : "Terminal"}
             </span>
             <span
               className={`text-[10px] px-1.5 py-0.5 rounded font-mono whitespace-nowrap shrink-0 ${
-                shellReady
+                isReady
                   ? "bg-emerald-500/15 text-emerald-300"
-                  : sandboxStatus === "unsupported" || sandboxStatus === "error"
+                  : workspaceMode === "browser" &&
+                    (sandboxStatus === "unsupported" || sandboxStatus === "error")
                   ? "bg-rose-500/15 text-rose-300"
                   : "bg-amber-500/15 text-amber-300"
               }`}
             >
-              {shellReady
+              {workspaceMode === "remote"
+                ? remoteConnected
+                  ? remoteHealth?.hostname || "bash ready"
+                  : "connecting"
+                : shellReady
                 ? "jsh ready"
                 : sandboxStatus === "unsupported"
                 ? "COOP/COEP"
@@ -258,7 +443,7 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {startCommand && shellReady && (
+            {workspaceMode === "browser" && startCommand && shellReady && (
               <button
                 type="button"
                 onClick={() => writerRef.current?.write(`${startCommand}\r`)}
@@ -291,8 +476,12 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
             </button>
             <button
               type="button"
-              onClick={() => void startShell()}
-              disabled={!webcontainer}
+              onClick={() =>
+                workspaceMode === "remote"
+                  ? startRemoteShell()
+                  : void startBrowserShell()
+              }
+              disabled={workspaceMode === "browser" && !webcontainer}
               className="ide-btn p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-white/[0.06] disabled:opacity-40"
               title="Restart shell"
             >
@@ -302,7 +491,10 @@ export const TerminalPanel = forwardRef<TerminalHandle, TerminalPanelProps>(
         </div>
 
         {/* XTerm mount container */}
-        <div ref={containerRef} className="flex-1 min-h-0 w-full overflow-hidden" />
+        <div
+          ref={containerRef}
+          className="flex-1 min-h-0 w-full overflow-hidden"
+        />
       </div>
     );
   }

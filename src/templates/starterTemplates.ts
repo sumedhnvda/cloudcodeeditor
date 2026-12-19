@@ -5,15 +5,15 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     id: "web-studio",
     name: "Full-Stack Node Web App",
     description:
-      "Instant zero-install Node.js HTTP server + interactive frontend running directly inside Chrome.",
-    badge: "Instant Boot",
+      "Instant zero-install Node.js HTTP server + interactive frontend running inside Chrome.",
+    badge: "Node.js",
     defaultOpenFile: "public/app.js",
     installRequired: false,
     startCommand: "npm run dev",
     files: {
       "package.json": JSON.stringify(
         {
-          name: "cloudcode-sandbox-app",
+          name: "code0-sandbox-app",
           version: "1.0.0",
           type: "module",
           scripts: {
@@ -43,9 +43,9 @@ const MIME = {
 };
 
 const notes = [
-  { id: 1, text: "Edit any file in the editor and hit Cmd/Ctrl+S", done: true },
-  { id: 2, text: "Run npm install <pkg> in the terminal below", done: false },
-  { id: 3, text: "Add your AI API key to generate features automatically", done: false },
+  { id: 1, text: "Edit any file in Code0 and press Cmd/Ctrl+S", done: true },
+  { id: 2, text: "Switch templates to run Python, SQL, Ruby, PHP, Lua, or React", done: false },
+  { id: 3, text: "Connect your own Linux server over SSH or add an AI API key", done: false },
 ];
 
 const server = http.createServer(async (req, res) => {
@@ -90,7 +90,6 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Static file server from ./public
   const relPath = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\\/+/, "");
   const filePath = path.join(PUBLIC_DIR, relPath);
 
@@ -117,7 +116,7 @@ server.listen(PORT, () => {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>CloudCode Sandbox</title>
+    <title>Code0 Sandbox</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
@@ -127,10 +126,10 @@ server.listen(PORT, () => {
           <span class="dot"></span>
           Running inside your browser — zero cloud server
         </div>
-        <h1>Isolated Browser Sandbox</h1>
+        <h1>Code0 Browser Sandbox</h1>
         <p class="subtitle">
-          A real Node.js runtime, filesystem, and HTTP server executing locally in a WebContainer tab.
-          Packages you install stay strictly inside this session.
+          A real Node.js runtime, filesystem, and HTTP server executing locally in Chrome.
+          Switch templates for Python, SQLite, Ruby, PHP, Lua, or connect your own Linux server.
         </p>
       </header>
 
@@ -326,15 +325,6 @@ h1 {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: transform 140ms ease, opacity 140ms ease;
-}
-
-.note-form button:hover {
-  opacity: 0.92;
-}
-
-.note-form button:active {
-  transform: scale(0.97);
 }
 
 .note-list {
@@ -440,11 +430,160 @@ setInterval(fetchSystemInfo, 3000);
     },
   },
   {
+    id: "polyglot-lab",
+    name: "Polyglot WASM Lab (7 Languages)",
+    description:
+      "Run Python, SQLite, Ruby, PHP, Lua, TypeScript, and JavaScript all inside your browser — zero cloud server.",
+    badge: "7 Languages",
+    defaultOpenFile: "main.py",
+    installRequired: false,
+    files: {
+      "main.py": `# Python 3.12 running inside Chrome via Pyodide WebAssembly!
+# Tip: Add "# pip: cowsay" at the top to auto-install packages via micropip.
+
+import sys
+import math
+from helpers import greet
+
+print(greet("Code0 Polyglot Lab"))
+print(f"Python version: {sys.version.split()[0]}")
+
+primes = [
+    n for n in range(2, 60)
+    if all(n % d != 0 for d in range(2, int(math.sqrt(n)) + 1))
+]
+print("Primes under 60:", primes)
+`,
+      "helpers.py": `def greet(name: str) -> str:
+    return f"Hello from isolated Python WASM, {name}!"
+`,
+      "queries.sql": `-- SQLite 3 running natively in WebAssembly (sql.js)
+CREATE TABLE IF NOT EXISTS languages (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  runtime TEXT NOT NULL,
+  in_browser BOOLEAN NOT NULL
+);
+
+DELETE FROM languages;
+
+INSERT INTO languages (name, runtime, in_browser) VALUES
+  ('JavaScript / Node', 'WebContainer', 1),
+  ('TypeScript', 'Node 24 Strip-Types', 1),
+  ('Python 3.12', 'Pyodide WASM', 1),
+  ('SQLite 3', 'sql.js WASM', 1),
+  ('Ruby 3.3', 'ruby.wasm WASI', 1),
+  ('PHP 8', 'php-wasm', 1),
+  ('Lua 5.4', 'wasmoon WASM', 1);
+
+SELECT id, name, runtime FROM languages ORDER BY id;
+`,
+      "hello.rb": `# Ruby 3.3 running inside Chrome via ruby.wasm (WASI)
+puts "Ruby #{RUBY_VERSION} (#{RUBY_PLATFORM}) running in-browser!"
+
+squares = (1..8).map { |n| [n, n * n] }.to_h
+puts "Squares map: #{squares.inspect}"
+`,
+      "index.php": `<?php
+// PHP 8 running natively in WebAssembly!
+// Tip: Outputting HTML renders automatically in the Preview panel.
+$languages = ["JavaScript", "TypeScript", "Python", "SQLite", "Ruby", "PHP", "Lua"];
+?>
+<!DOCTYPE html>
+<html>
+  <head>
+    <style>
+      body { font-family: system-ui, sans-serif; background: #090b10; color: #eef2ff; padding: 28px; }
+      h1 { color: #a78bfa; margin-bottom: 8px; }
+      li { margin: 6px 0; color: #cbd5e1; }
+      code { color: #38bdf8; }
+    </style>
+  </head>
+  <body>
+    <h1>Hello from PHP <?= phpversion() ?> in WebAssembly!</h1>
+    <p>Rendered directly in your browser without a PHP server.</p>
+    <ul>
+      <?php foreach ($languages as $idx => $lang): ?>
+        <li>#<?= $idx + 1 ?> — <code><?= htmlspecialchars($lang) ?></code></li>
+      <?php endforeach; ?>
+    </ul>
+  </body>
+</html>
+`,
+      "script.lua": `-- Lua 5.4 running inside Chrome via wasmoon WebAssembly!
+print("Lua version: " .. _VERSION)
+
+local function fib(n)
+  local a, b = 0, 1
+  for _ = 1, n do
+    a, b = b, a + b
+  end
+  return a
+end
+
+for i = 1, 10 do
+  print(string.format("fib(%d) = %d", i, fib(i)))
+end
+`,
+      "demo.ts": `// TypeScript executing natively in WebContainer Node.js v24
+interface BenchmarkResult {
+  label: string;
+  sum: number;
+  ms: number;
+}
+
+function runBenchmark(n: number): BenchmarkResult {
+  const t0 = performance.now();
+  let sum = 0;
+  for (let i = 1; i <= n; i++) sum += i;
+  return { label: \`Sum 1..\${n}\`, sum, ms: Number((performance.now() - t0).toFixed(3)) };
+}
+
+console.log("TypeScript in WebContainer:", runBenchmark(100_000));
+`,
+    },
+  },
+  {
+    id: "python-studio",
+    name: "Python 3.12 Sandbox (Pyodide)",
+    description:
+      "Full CPython 3.12 runtime in WebAssembly with local module imports and per-session micropip package installation.",
+    badge: "Python + pip",
+    defaultOpenFile: "app.py",
+    installRequired: false,
+    files: {
+      "app.py": `# Full Python 3.12 running in WebAssembly (Pyodide)
+# Install any pure-Python or Pyodide wheel package for this session:
+# Uncomment the next line to test auto-installing a package:
+# pip: tabulate
+
+import statistics
+from datetime import datetime
+
+scores = [88, 92, 79, 95, 100, 84, 91]
+
+print("=== Code0 Python 3.12 Browser Sandbox ===")
+print("Timestamp:", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+print(f"Count: {len(scores)} | Mean: {statistics.mean(scores):.2f} | Median: {statistics.median(scores)}")
+print("Top 3 scores:", sorted(scores, reverse=True)[:3])
+`,
+      "data_utils.py": `def normalize(values: list[float]) -> list[float]:
+    lo, hi = min(values), max(values)
+    if hi == lo:
+        return [0.0 for _ in values]
+    return [round((v - lo) / (hi - lo), 4) for v in values]
+
+if __name__ == "__main__":
+    print("Normalized:", normalize([10, 20, 35, 50]))
+`,
+    },
+  },
+  {
     id: "react-vite",
     name: "React + Vite App",
     description:
-      "Full React 18 + Vite HMR dev server installed and compiled inside your browser sandbox.",
-    badge: "npm install",
+      "Full React 18 + Vite HMR dev server installed and compiled inside your browser WebContainer.",
+    badge: "React + HMR",
     defaultOpenFile: "src/App.jsx",
     installRequired: true,
     startCommand: "npm install && npm run dev",
@@ -510,7 +649,7 @@ export default function App() {
   return (
     <div className="container">
       <div className="card">
-        <span className="tag">React + Vite in WebContainer</span>
+        <span className="tag">React + Vite in Code0</span>
         <h1>Hello from your Browser Sandbox</h1>
         <p>
           Edit <code>src/App.jsx</code> and save to see instant Hot Module Replacement.
@@ -596,10 +735,42 @@ button.ghost {
     },
   },
   {
+    id: "sql-lab",
+    name: "SQLite Database Lab",
+    description:
+      "In-browser SQLite 3 database with persistent session tables and formatted query output.",
+    badge: "SQLite WASM",
+    defaultOpenFile: "schema.sql",
+    installRequired: false,
+    files: {
+      "schema.sql": `-- Click "Run SQL" to execute against your session SQLite 3 database!
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  language TEXT NOT NULL,
+  stars INTEGER DEFAULT 0
+);
+
+DELETE FROM projects;
+
+INSERT INTO projects (name, language, stars) VALUES
+  ('Code0 IDE', 'TypeScript', 1280),
+  ('Pyodide Kernel', 'Python', 940),
+  ('TinySQL Engine', 'SQL', 610),
+  ('Ruby WASM CLI', 'Ruby', 420);
+
+SELECT language, COUNT(*) AS repos, SUM(stars) AS total_stars
+FROM projects
+GROUP BY language
+ORDER BY total_stars DESC;
+`,
+    },
+  },
+  {
     id: "express-api",
     name: "Express REST API",
     description:
-      "Install Express in the browser sandbox and build real JSON APIs with live endpoints.",
+      "Install Express inside Chrome and build real JSON APIs with live endpoints.",
     badge: "Backend API",
     defaultOpenFile: "index.js",
     installRequired: true,
@@ -645,7 +816,7 @@ app.get("/", (_req, res) => {
         </style>
       </head>
       <body>
-        <h1>Express API Running in Browser</h1>
+        <h1>Express API Running in Code0</h1>
         <p>Try hitting <a href="/api/tasks">/api/tasks</a> or inspect the JSON below:</p>
         <pre id="out">Loading...</pre>
         <script>
@@ -673,53 +844,6 @@ app.post("/api/tasks", (req, res) => {
 app.listen(PORT, () => {
   console.log(\`Express API running on http://localhost:\${PORT}\`);
 });
-`,
-    },
-  },
-  {
-    id: "node-algorithms",
-    name: "Node.js Script Playground",
-    description:
-      "Clean Node.js workspace for algorithms, CLI tools, and experimenting with npm packages.",
-    badge: "CLI / Scripts",
-    defaultOpenFile: "index.js",
-    installRequired: false,
-    startCommand: "node index.js",
-    files: {
-      "package.json": JSON.stringify(
-        {
-          name: "node-playground",
-          version: "1.0.0",
-          type: "module",
-          scripts: {
-            start: "node index.js",
-          },
-        },
-        null,
-        2
-      ),
-      "index.js": `import { fibonacci, benchmark } from "./utils.js";
-
-console.log("\\x1b[36m=== CloudCode Node.js Sandbox ===\\x1b[0m");
-console.log("Node version:", process.version);
-
-const { result, elapsedMs } = benchmark(() => fibonacci(35));
-console.log(\`fibonacci(35) = \${result} (computed in \${elapsedMs.toFixed(2)} ms)\`);
-console.log("\\nTip: Try running 'npm install chalk' in the terminal below!");
-`,
-      "utils.js": `export function fibonacci(n, memo = new Map()) {
-  if (n <= 1) return n;
-  if (memo.has(n)) return memo.get(n);
-  const val = fibonacci(n - 1, memo) + fibonacci(n - 2, memo);
-  memo.set(n, val);
-  return val;
-}
-
-export function benchmark(fn) {
-  const start = performance.now();
-  const result = fn();
-  return { result, elapsedMs: performance.now() - start };
-}
 `,
     },
   },

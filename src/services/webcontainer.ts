@@ -23,7 +23,7 @@ export async function bootWebContainer(): Promise<WebContainer> {
   if (!bootPromise) {
     bootPromise = WebContainer.boot({
       coep: "credentialless",
-      workdirName: "cloudcode",
+      workdirName: "code0",
       forwardPreviewErrors: true,
     })
       .then((wc) => {

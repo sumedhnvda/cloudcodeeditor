@@ -80,7 +80,7 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
   },
 ];
 
-const STORAGE_KEY = "cloudcode_ai_config_v1";
+const STORAGE_KEY = "code0_ai_config_v1";
 
 export function getDefaultAIConfig(): AIConfig {
   return {
@@ -145,10 +145,13 @@ export function buildSystemPrompt(
   files: FileMap,
   activeFile: string | null,
   includeProjectContext: boolean,
-  recentTerminal: string
+  recentTerminal: string,
+  runtimeContext = "Browser Sandbox (WebContainer Node.js v24 + Python 3.12 Pyodide + SQLite 3 + Ruby 3.3 + PHP 8 + Lua 5.4 WASM)"
 ): string {
   const fileList = Object.keys(files).sort();
-  let workspaceSection = `Workspace files:\n${fileList.map((f) => `- ${f}`).join("\n")}`;
+  let workspaceSection = `Active runtime: ${runtimeContext}\nWorkspace files:\n${fileList
+    .map((f) => `- ${f}`)
+    .join("\n")}`;
 
   if (includeProjectContext) {
     let budget = 28000;
@@ -173,33 +176,32 @@ export function buildSystemPrompt(
   }
 
   if (mode === "mentor") {
-    return `You are CloudCode Mentor, a supportive senior software engineer guiding the user through their in-browser WebContainer sandbox project.
+    return `You are Code0 Mentor, a supportive senior software engineer guiding the user through their Code0 workspace.
 - Teach clearly and concisely: give focused hints, explain root causes, and nudge the developer before giving away giant solutions unless they explicitly ask for the full implementation.
 - Reference exact file names and symbols from the user's workspace.
 
 ${workspaceSection}`;
   }
 
-  return `You are CloudCode Agent, an expert full-stack AI coding engineer embedded inside an in-browser WebContainer IDE (running real Node.js, npm, and dev servers inside Chrome with zero cloud backend).
+  return `You are Code0 Agent, an expert full-stack AI coding engineer embedded inside Code0 IDE.
 
-When the user asks you to build, edit, fix, or install something, you MUST emit executable sandbox action tags in your response so the IDE can apply changes directly:
+When the user asks you to build, edit, fix, or install something, you MUST emit executable action tags in your response so Code0 can apply changes directly:
 
 1. Create or update a file (always provide the COMPLETE file contents, never placeholders like "// ... rest"):
-<cloudcode_file path="relative/path/to/file.js">
+<code0_file path="relative/path/to/file.js">
 // complete file content here
-</cloudcode_file>
+</code0_file>
 
 2. Delete a file:
-<cloudcode_delete path="relative/path/to/file.js" />
+<code0_delete path="relative/path/to/file.js" />
 
-3. Run a shell command inside the WebContainer terminal (e.g. installing npm packages or running a script):
-<cloudcode_cmd>npm install lucide-react</cloudcode_cmd>
+3. Run a shell command in the active terminal (or "pip install <pkg>" for Python WASM):
+<code0_cmd>npm install lucide-react</code0_cmd>
 
 Guidelines:
 - Keep your explanation concise and direct.
 - Prefer clean, modern, production-quality code.
-- If you add a new npm package to code, also emit a <cloudcode_cmd>npm install ...</cloudcode_cmd> block or update package.json.
-- Never wrap <cloudcode_file>, <cloudcode_delete>, or <cloudcode_cmd> tags inside markdown code fences.
+- Never wrap <code0_file>, <code0_delete>, or <code0_cmd> tags inside markdown code fences.
 
 ${workspaceSection}`;
 }
@@ -212,7 +214,7 @@ export function parseAIResponse(raw: string): {
   let idx = 0;
 
   let text = raw.replace(
-    /<cloudcode_file\s+path=["']([^"']+)["']\s*>([\s\S]*?)<\/cloudcode_file>/gi,
+    /<(?:code0|cloudcode)_file\s+path=["']([^"']+)["']\s*>([\s\S]*?)<\/(?:code0|cloudcode)_file>/gi,
     (_match, path: string, content: string) => {
       const normalized = normalizePath(path);
       const cleanedContent = content.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
@@ -227,7 +229,7 @@ export function parseAIResponse(raw: string): {
   );
 
   text = text.replace(
-    /<cloudcode_delete\s+path=["']([^"']+)["']\s*\/?>/gi,
+    /<(?:code0|cloudcode)_delete\s+path=["']([^"']+)["']\s*\/?>/gi,
     (_match, path: string) => {
       const normalized = normalizePath(path);
       actions.push({
@@ -240,7 +242,7 @@ export function parseAIResponse(raw: string): {
   );
 
   text = text.replace(
-    /<cloudcode_cmd>([\s\S]*?)<\/cloudcode_cmd>/gi,
+    /<(?:code0|cloudcode)_cmd>([\s\S]*?)<\/(?:code0|cloudcode)_cmd>/gi,
     (_match, cmd: string) => {
       const trimmed = cmd.trim();
       if (trimmed) {
@@ -254,8 +256,8 @@ export function parseAIResponse(raw: string): {
     }
   );
 
-  // Hide an incomplete trailing <cloudcode_file ... tag while streaming
-  text = text.replace(/<cloudcode_(?:file|cmd|delete)[\s\S]*$/i, "\n\n*Writing sandbox action...*");
+  // Hide an incomplete trailing action tag while streaming
+  text = text.replace(/<(?:code0|cloudcode)_(?:file|cmd|delete)[\s\S]*$/i, "\n\n*Writing workspace action...*");
 
   return {
     cleanText: text.replace(/\n{3,}/g, "\n\n").trim(),
@@ -307,7 +309,7 @@ export async function streamAICompletion({
     provider === "openrouter"
       ? {
           "HTTP-Referer": window.location.origin,
-          "X-Title": "CloudCode Editor",
+          "X-Title": "Code0 IDE",
         }
       : {};
 

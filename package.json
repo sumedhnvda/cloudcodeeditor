@@ -1,8 +1,8 @@
 {
-  "name": "cloudcodeeditor",
+  "name": "code0",
   "private": true,
-  "version": "2.0.0",
-  "description": "Zero-backend, in-browser AI code editor & isolated WebContainer sandbox with BYOK multi-provider AI agent.",
+  "version": "2.1.0",
+  "description": "Code0 — Zero-backend in-browser polyglot IDE (WebContainers + Python/SQLite/Ruby/PHP/Lua WASM), Remote Linux SSH mode, and BYOK AI agent.",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
+    "@ruby/wasm-wasi": "^2.10.1",
+    "@types/sql.js": "^1.16.1",
     "@webcontainer/api": "^1.6.1",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-web-links": "^0.11.0",
@@ -21,7 +23,9 @@
     "monaco-editor": "^0.52.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "sonner": "^2.0.3"
+    "sonner": "^2.0.3",
+    "sql.js": "^1.17.0",
+    "wasmoon": "^1.16.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",

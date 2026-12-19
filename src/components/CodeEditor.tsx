@@ -3,6 +3,8 @@ import Editor, { type OnMount } from "@monaco-editor/react";
 import type * as Monaco from "monaco-editor";
 import {
   FileCode2,
+  Loader2,
+  Play,
   Save,
   Sparkles,
   Wand2,
@@ -10,6 +12,7 @@ import {
 } from "lucide-react";
 import type { EditorCursor, FileMap } from "../types";
 import { getFileAccentColor, getMonacoLanguage } from "../utils/fileUtils";
+import { getRunnableLabel } from "../services/wasmRuntimes";
 
 interface CodeEditorProps {
   files: FileMap;
@@ -17,6 +20,10 @@ interface CodeEditorProps {
   activeFile: string | null;
   dirtyFiles: Set<string>;
   theme: "dark" | "light";
+  autoSave: boolean;
+  isRunningFile: boolean;
+  onToggleAutoSave: () => void;
+  onRunActiveFile: (path: string) => void;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
   onChangeContent: (path: string, value: string) => void;
@@ -31,6 +38,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   activeFile,
   dirtyFiles,
   theme,
+  autoSave,
+  isRunningFile,
+  onToggleAutoSave,
+  onRunActiveFile,
   onSelectTab,
   onCloseTab,
   onChangeContent,
@@ -76,6 +87,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   const content = activeFile ? files[activeFile] ?? "" : "";
   const isDirty = activeFile ? dirtyFiles.has(activeFile) : false;
+  const runLabel = getRunnableLabel(activeFile);
 
   return (
     <div className="flex flex-col h-full bg-[#0d1017] min-w-0">
@@ -121,15 +133,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
       {/* Breadcrumbs & editor actions */}
       {activeFile && (
-        <div className="flex items-center justify-between px-3 h-8 bg-[#0d1017] border-b border-white/[0.05] text-[12px] shrink-0">
-          <div className="flex items-center gap-1.5 text-slate-400 truncate">
+        <div className="flex items-center justify-between gap-2 px-3 h-8 bg-[#0d1017] border-b border-white/[0.05] text-[12px] shrink-0 overflow-hidden">
+          <div className="flex items-center gap-1.5 text-slate-400 truncate min-w-0">
             {activeFile.split("/").map((seg, idx, arr) => (
               <React.Fragment key={`${seg}-${idx}`}>
                 <span
                   className={
                     idx === arr.length - 1
-                      ? "text-slate-200 font-medium"
-                      : "text-slate-500"
+                      ? "text-slate-200 font-medium truncate"
+                      : "text-slate-500 shrink-0"
                   }
                 >
                   {seg}
@@ -142,10 +154,26 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {runLabel && (
+              <button
+                type="button"
+                onClick={() => onRunActiveFile(activeFile)}
+                disabled={isRunningFile}
+                className="ide-btn inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 disabled:opacity-50 whitespace-nowrap"
+                title={`Execute ${activeFile}`}
+              >
+                {isRunningFile ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                )}
+                {runLabel}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleAskAI}
-              className="ide-btn inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11.5px] font-medium text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/20"
+              className="ide-btn inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/20 whitespace-nowrap"
               title="Ask AI about this file or selection"
             >
               <Sparkles className="w-3 h-3" />
@@ -154,24 +182,44 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             <button
               type="button"
               onClick={handleFormat}
-              className="ide-btn inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] text-slate-400 hover:text-slate-100 hover:bg-white/[0.06]"
+              className="ide-btn hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-slate-400 hover:text-slate-100 hover:bg-white/[0.06]"
               title="Format document"
             >
               <Wand2 className="w-3 h-3" />
-              Format
+            </button>
+            <button
+              type="button"
+              onClick={onToggleAutoSave}
+              className={`ide-btn inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium border whitespace-nowrap ${
+                autoSave
+                  ? "bg-indigo-500/12 border-indigo-500/25 text-indigo-300"
+                  : "bg-transparent border-white/[0.08] text-slate-500 hover:text-slate-300"
+              }`}
+              title={
+                autoSave
+                  ? "Auto-Save is ON (click to disable)"
+                  : "Auto-Save is OFF (click to enable)"
+              }
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  autoSave ? "bg-emerald-400" : "bg-slate-500"
+                }`}
+              />
+              Auto
             </button>
             <button
               type="button"
               onClick={() => onSaveFile(activeFile)}
-              className={`ide-btn inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] font-medium ${
+              className={`ide-btn inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap ${
                 isDirty
                   ? "text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30"
                   : "text-slate-400 hover:text-slate-200 hover:bg-white/[0.06]"
               }`}
-              title="Save to sandbox (Cmd/Ctrl+S)"
+              title="Save now (Cmd/Ctrl+S)"
             >
               <Save className="w-3 h-3" />
-              {isDirty ? "Save" : "Saved"}
+              {isDirty ? (autoSave ? "Saving" : "Save") : "Saved"}
             </button>
           </div>
         </div>
@@ -184,7 +232,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             path={activeFile}
             language={getMonacoLanguage(activeFile)}
             value={content}
-            theme={theme === "dark" ? "cloudcode-dark" : "cloudcode-light"}
+            theme={theme === "dark" ? "code0-dark" : "code0-light"}
             onMount={handleMount}
             onChange={(val) => onChangeContent(activeFile, val ?? "")}
             options={{
@@ -221,7 +269,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               <kbd className="px-1.5 py-0.5 rounded bg-white/[0.07] text-slate-300 font-mono text-[11px]">
                 Ctrl/⌘ P
               </kbd>{" "}
-              to quick-open any file in the sandbox.
+              to quick-open any file.
             </p>
           </div>
         )}

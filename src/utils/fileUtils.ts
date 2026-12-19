@@ -137,6 +137,7 @@ export function getMonacoLanguage(filePath: string): string {
     java: "java",
     php: "php",
     rb: "ruby",
+    lua: "lua",
     env: "ini",
     toml: "ini",
     txt: "plaintext",
@@ -167,6 +168,16 @@ export function getFileAccentColor(filePath: string): string {
     case "png":
     case "jpg":
       return "text-emerald-400";
+    case "py":
+      return "text-yellow-400";
+    case "sql":
+      return "text-cyan-400";
+    case "rb":
+      return "text-rose-400";
+    case "php":
+      return "text-violet-400";
+    case "lua":
+      return "text-blue-400";
     case "sh":
       return "text-green-400";
     default:

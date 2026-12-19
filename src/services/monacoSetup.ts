@@ -30,8 +30,8 @@ export function initMonacoLocally(): void {
 
   loader.config({ monaco });
 
-  // Define a refined custom dark theme matching our IDE palette
-  monaco.editor.defineTheme("cloudcode-dark", {
+  // Define a refined custom dark theme matching Code0's palette
+  monaco.editor.defineTheme("code0-dark", {
     base: "vs-dark",
     inherit: true,
     rules: [
@@ -61,15 +61,16 @@ export function initMonacoLocally(): void {
     },
   });
 
-  monaco.editor.defineTheme("cloudcode-light", {
+  monaco.editor.defineTheme("code0-light", {
     base: "vs",
     inherit: true,
     rules: [],
     colors: {
       "editor.background": "#ffffff",
-      "editor.lineHighlightBackground": "#f1f5f9",
+      "editor.lineHighlightBackground": "#f8fafc",
       "editorLineNumber.foreground": "#94a3b8",
       "editorLineNumber.activeForeground": "#334155",
+      "editorGutter.background": "#ffffff",
     },
   });
 }

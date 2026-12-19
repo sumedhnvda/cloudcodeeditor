@@ -291,7 +291,7 @@ export const AIChatPanel: React.FC<AIChatPanelProps> = ({
                     <>
                       <Bot className="w-3.5 h-3.5 text-cyan-400" />
                       <span className="text-cyan-200">
-                        {config.mode === "mentor" ? "Mentor" : "CloudCode AI"}
+                        {config.mode === "mentor" ? "Mentor" : "Code0 AI"}
                       </span>
                     </>
                   )}

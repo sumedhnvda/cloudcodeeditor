@@ -8,9 +8,11 @@ import {
   Download,
   Globe,
   KeyRound,
+  Loader2,
   Moon,
   PanelLeft,
   Play,
+  Server,
   Sparkles,
   Sun,
   Terminal as TerminalIcon,
@@ -37,6 +39,24 @@ import {
   writeContainerFile,
 } from "./services/webcontainer";
 import {
+  detectWasmLanguage,
+  executeWasmFile,
+  getRunnableLabel,
+  installPythonPackage,
+  resetSqlDatabase,
+} from "./services/wasmRuntimes";
+import {
+  loadRemoteConfig,
+  remoteCreateDir,
+  remoteDeletePath,
+  remoteFetchFiles,
+  remoteRenamePath,
+  remoteWriteFile,
+  saveRemoteConfig,
+  type RemoteServerConfig,
+  type RemoteServerHealth,
+} from "./services/remoteLinux";
+import {
   buildSystemPrompt,
   isProviderConfigured,
   loadAIConfig,
@@ -54,12 +74,46 @@ import { AIChatPanel } from "./components/AIChatPanel";
 import { AISettingsModal } from "./components/AISettingsModal";
 import { QuickOpenModal } from "./components/QuickOpenModal";
 import { TemplateModal } from "./components/TemplateModal";
+import { RemoteServerModal } from "./components/RemoteServerModal";
 import { ResizeHandle } from "./components/ResizeHandle";
 
 const DEFAULT_TEMPLATE = STARTER_TEMPLATES[0];
+const THEME_STORAGE_KEY = "code0_theme_v1";
+const AUTOSAVE_STORAGE_KEY = "code0_autosave_v1";
+
+function loadInitialTheme(): "dark" | "light" {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // Ignore
+  }
+  return "dark";
+}
+
+function loadInitialAutoSave(): boolean {
+  try {
+    const saved = localStorage.getItem(AUTOSAVE_STORAGE_KEY);
+    if (saved === "false") return false;
+  } catch {
+    // Ignore
+  }
+  return true;
+}
 
 export function App() {
-  // Workspace state
+  // System theme & auto-save preferences
+  const [theme, setTheme] = useState<"dark" | "light">(loadInitialTheme);
+  const [autoSave, setAutoSave] = useState<boolean>(loadInitialAutoSave);
+
+  // Workspace mode: in-browser sandbox OR user's remote Linux server
+  const [workspaceMode, setWorkspaceMode] = useState<"browser" | "remote">("browser");
+  const [remoteConfig, setRemoteConfig] = useState<RemoteServerConfig>(() =>
+    loadRemoteConfig()
+  );
+  const [remoteHealth, setRemoteHealth] = useState<RemoteServerHealth | null>(null);
+
+  // Workspace files & editor state
   const [template, setTemplate] = useState<StarterTemplate>(DEFAULT_TEMPLATE);
   const [files, setFiles] = useState<FileMap>(() => ({ ...DEFAULT_TEMPLATE.files }));
   const [emptyDirs, setEmptyDirs] = useState<string[]>([]);
@@ -71,12 +125,17 @@ export function App() {
   );
   const [dirtyFiles, setDirtyFiles] = useState<Set<string>>(() => new Set());
   const [cursor, setCursor] = useState<EditorCursor>({ line: 1, column: 1 });
+  const [isRunningFile, setIsRunningFile] = useState(false);
 
-  // Sandbox state
+  // Browser sandbox state
   const [webcontainer, setWebcontainer] = useState<WebContainer | null>(null);
   const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus>("booting");
   const [servers, setServers] = useState<RunningServer[]>([]);
   const [activePort, setActivePort] = useState<number | null>(null);
+  const [customHtmlPreview, setCustomHtmlPreview] = useState<{
+    title: string;
+    html: string;
+  } | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -86,7 +145,6 @@ export function App() {
   const [showTerminal, setShowTerminal] = useState(true);
   const [showPreview, setShowPreview] = useState(true);
   const [showAI, setShowAI] = useState(true);
-  const [editorTheme, setEditorTheme] = useState<"dark" | "light">("dark");
 
   const [explorerWidth, setExplorerWidth] = useState(212);
   const [terminalHeight, setTerminalHeight] = useState(200);
@@ -97,6 +155,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [remoteModalOpen, setRemoteModalOpen] = useState(false);
 
   // AI state
   const [aiConfig, setAiConfig] = useState<AIConfig>(() => loadAIConfig());
@@ -109,8 +168,41 @@ export function App() {
   const devProcessRef = useRef<{ kill: () => void } | null>(null);
   const filesRef = useRef<FileMap>(files);
   filesRef.current = files;
+  const autoSaveRef = useRef<boolean>(autoSave);
+  autoSaveRef.current = autoSave;
+  const workspaceModeRef = useRef(workspaceMode);
+  workspaceModeRef.current = workspaceMode;
+  const remoteConfigRef = useRef(remoteConfig);
+  remoteConfigRef.current = remoteConfig;
 
   const autoSaveTimersRef = useRef<Map<string, number>>(new Map());
+
+  // Sync full-system Dark / Light theme on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.remove("dark", "light");
+    root.classList.add(theme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore
+    }
+  }, [theme]);
+
+  const handleToggleAutoSave = useCallback(() => {
+    setAutoSave((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(AUTOSAVE_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore
+      }
+      toast.info(next ? "Auto-Save enabled" : "Auto-Save paused (use Ctrl/⌘S)", {
+        duration: 1600,
+      });
+      return next;
+    });
+  }, []);
 
   // Helper: launch background dev server for instant-boot templates
   const startBackgroundDevServer = useCallback(
@@ -128,14 +220,12 @@ export function App() {
         terminalRef.current?.writeNotice(
           `Installing dependencies for "${tpl.name}" inside browser sandbox...`
         );
-        // Let the interactive shell run install + dev so user sees full progress
         setTimeout(() => {
           terminalRef.current?.runCommand(tpl.startCommand!);
         }, 450);
         return;
       }
 
-      // Instant-boot template: spawn directly and mirror clean output to terminal
       try {
         const proc = await wc.spawn("jsh", ["-c", tpl.startCommand]);
         devProcessRef.current = proc;
@@ -167,7 +257,7 @@ export function App() {
         setSandboxStatus("unsupported");
         toast.warning("Cross-Origin Isolation not detected", {
           description:
-            "WebContainer requires COOP/COEP headers. Static preview & editor remain active.",
+            "WebContainer requires COOP/COEP headers. WASM languages (Python/SQL/Ruby/PHP/Lua) & Remote Linux still work.",
         });
         return;
       }
@@ -268,36 +358,51 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // File operations
+  // File operations (work seamlessly in BOTH Browser Sandbox & Remote Linux mode)
   const openFile = useCallback((rawPath: string) => {
     const path = normalizePath(rawPath);
     setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
     setActiveFile(path);
   }, []);
 
-  const persistFileToSandbox = useCallback(
+  const persistFile = useCallback(
     async (path: string, content: string, showToast = false) => {
-      if (webcontainer) {
-        try {
+      try {
+        if (workspaceModeRef.current === "remote") {
+          await remoteWriteFile(remoteConfigRef.current, path, content);
+        } else if (webcontainer) {
           await writeContainerFile(webcontainer, path, content);
-        } catch (err) {
-          toast.error(`Failed to write ${path}`, {
-            description: err instanceof Error ? err.message : String(err),
-          });
-          return;
         }
+      } catch (err) {
+        toast.error(`Failed to save ${path}`, {
+          description: err instanceof Error ? err.message : String(err),
+        });
+        return;
       }
+
       setDirtyFiles((prev) => {
         if (!prev.has(path)) return prev;
         const next = new Set(prev);
         next.delete(path);
         return next;
       });
-      if (path.startsWith("public/") || path.endsWith(".html") || path.endsWith(".css")) {
+
+      if (
+        workspaceModeRef.current === "browser" &&
+        (path.startsWith("public/") ||
+          path.endsWith(".html") ||
+          path.endsWith(".css"))
+      ) {
         setReloadNonce((n) => n + 1);
       }
+
       if (showToast) {
-        toast.success(`Saved ${path}`, { duration: 1500 });
+        toast.success(
+          workspaceModeRef.current === "remote"
+            ? `Saved ${path} to Linux server`
+            : `Saved ${path}`,
+          { duration: 1500 }
+        );
       }
     },
     [webcontainer]
@@ -308,16 +413,18 @@ export function App() {
       setFiles((prev) => ({ ...prev, [path]: value }));
       setDirtyFiles((prev) => new Set(prev).add(path));
 
-      // Debounced auto-save to WebContainer for responsive live preview
       const existingTimer = autoSaveTimersRef.current.get(path);
       if (existingTimer) window.clearTimeout(existingTimer);
-      const timer = window.setTimeout(() => {
-        void persistFileToSandbox(path, value, false);
-        autoSaveTimersRef.current.delete(path);
-      }, 750);
-      autoSaveTimersRef.current.set(path, timer);
+
+      if (autoSaveRef.current) {
+        const timer = window.setTimeout(() => {
+          void persistFile(path, value, false);
+          autoSaveTimersRef.current.delete(path);
+        }, 600);
+        autoSaveTimersRef.current.set(path, timer);
+      }
     },
-    [persistFileToSandbox]
+    [persistFile]
   );
 
   const handleSaveFile = useCallback(
@@ -328,9 +435,9 @@ export function App() {
         autoSaveTimersRef.current.delete(path);
       }
       const content = filesRef.current[path] ?? "";
-      void persistFileToSandbox(path, content, true);
+      void persistFile(path, content, true);
     },
-    [persistFileToSandbox]
+    [persistFile]
   );
 
   const handleCloseTab = useCallback(
@@ -356,7 +463,9 @@ export function App() {
       }
       setFiles((prev) => ({ ...prev, [path]: "" }));
       openFile(path);
-      if (webcontainer) {
+      if (workspaceModeRef.current === "remote") {
+        await remoteWriteFile(remoteConfigRef.current, path, "");
+      } else if (webcontainer) {
         await writeContainerFile(webcontainer, path, "");
       }
       toast.success(`Created ${path}`, { duration: 1500 });
@@ -369,7 +478,9 @@ export function App() {
       const path = normalizePath(rawPath);
       if (!path) return;
       setEmptyDirs((prev) => (prev.includes(path) ? prev : [...prev, path]));
-      if (webcontainer) {
+      if (workspaceModeRef.current === "remote") {
+        await remoteCreateDir(remoteConfigRef.current, path);
+      } else if (webcontainer) {
         await createContainerDir(webcontainer, path);
       }
       toast.success(`Created folder ${path}`, { duration: 1500 });
@@ -385,9 +496,7 @@ export function App() {
       setFiles((prev) => {
         const next: FileMap = {};
         for (const [k, v] of Object.entries(prev)) {
-          if (k !== path && !k.startsWith(prefix)) {
-            next[k] = v;
-          }
+          if (k !== path && !k.startsWith(prefix)) next[k] = v;
         }
         return next;
       });
@@ -402,7 +511,9 @@ export function App() {
         return next;
       });
 
-      if (webcontainer) {
+      if (workspaceModeRef.current === "remote") {
+        await remoteDeletePath(remoteConfigRef.current, path);
+      } else if (webcontainer) {
         await deleteContainerPath(webcontainer, path);
       }
       toast.success(`Deleted ${path}`, { duration: 1500 });
@@ -441,14 +552,16 @@ export function App() {
         setActiveFile(`${newPath}/${activeFile.slice(prefix.length)}`);
       }
 
-      if (webcontainer) {
-        try {
+      try {
+        if (workspaceModeRef.current === "remote") {
+          await remoteRenamePath(remoteConfigRef.current, oldPath, newPath);
+        } else if (webcontainer) {
           await renameContainerPath(webcontainer, oldPath, newPath);
-        } catch (err) {
-          toast.error("Rename failed in sandbox", {
-            description: err instanceof Error ? err.message : String(err),
-          });
         }
+      } catch (err) {
+        toast.error("Rename failed", {
+          description: err instanceof Error ? err.message : String(err),
+        });
       }
     },
     [activeFile, webcontainer]
@@ -458,25 +571,33 @@ export function App() {
     async (uploaded: FileMap) => {
       setFiles((prev) => ({ ...prev, ...uploaded }));
       const paths = Object.keys(uploaded);
-      if (webcontainer) {
-        for (const [p, content] of Object.entries(uploaded)) {
+      for (const [p, content] of Object.entries(uploaded)) {
+        if (workspaceModeRef.current === "remote") {
+          await remoteWriteFile(remoteConfigRef.current, p, content);
+        } else if (webcontainer) {
           await writeContainerFile(webcontainer, p, content);
         }
       }
       if (paths[0]) openFile(paths[0]);
-      toast.success(`Uploaded ${paths.length} file(s) to sandbox`);
+      toast.success(`Uploaded ${paths.length} file(s)`);
     },
     [openFile, webcontainer]
   );
 
-  const handleSyncFromSandbox = useCallback(async () => {
-    if (!webcontainer) return;
+  const handleSyncWorkspace = useCallback(async () => {
     setIsSyncing(true);
     try {
-      const snapshot = await snapshotContainerFiles(webcontainer);
-      setFiles(snapshot.files);
-      setEmptyDirs(snapshot.emptyDirs);
-      toast.success("Synced workspace from WebContainer", { duration: 1500 });
+      if (workspaceModeRef.current === "remote") {
+        const snapshot = await remoteFetchFiles(remoteConfigRef.current);
+        setFiles(snapshot.files);
+        setEmptyDirs(snapshot.emptyDirs);
+        toast.success("Synced files from Linux server", { duration: 1500 });
+      } else if (webcontainer) {
+        const snapshot = await snapshotContainerFiles(webcontainer);
+        setFiles(snapshot.files);
+        setEmptyDirs(snapshot.emptyDirs);
+        toast.success("Synced workspace from WebContainer", { duration: 1500 });
+      }
     } catch (err) {
       toast.error("Sync failed", {
         description: err instanceof Error ? err.message : String(err),
@@ -486,8 +607,93 @@ export function App() {
     }
   }, [webcontainer]);
 
+  // Smart Multi-Language Runner (Browser WASM + WebContainer + Remote Linux)
+  const handleRunActiveFile = useCallback(
+    async (filePath: string) => {
+      setShowTerminal(true);
+      const currentContent = filesRef.current[filePath] ?? "";
+      // Ensure latest file edits are saved before execution
+      await persistFile(filePath, currentContent, false);
+
+      // Remote Linux mode: run natively on the user's Linux server!
+      if (workspaceModeRef.current === "remote") {
+        const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
+        const q = JSON.stringify(filePath);
+        const cmdMap: Record<string, string> = {
+          py: `python3 ${q}`,
+          js: `node ${q}`,
+          mjs: `node ${q}`,
+          cjs: `node ${q}`,
+          ts: `node ${q}`,
+          rb: `ruby ${q}`,
+          php: `php ${q}`,
+          lua: `lua ${q}`,
+          sh: `bash ${q}`,
+          go: `go run ${q}`,
+          c: `gcc ${q} -o /tmp/code0_out && /tmp/code0_out`,
+          cpp: `g++ ${q} -o /tmp/code0_out && /tmp/code0_out`,
+          rs: `rustc ${q} -o /tmp/code0_out && /tmp/code0_out`,
+        };
+        const cmd = cmdMap[ext];
+        if (cmd) {
+          terminalRef.current?.runCommand(cmd);
+        } else {
+          toast.info(`Run ${filePath} directly in the Linux SSH terminal`);
+        }
+        return;
+      }
+
+      // Browser Sandbox mode: WASM runtimes (Python, SQL, Lua, Ruby, PHP)
+      const wasmLang = detectWasmLanguage(filePath);
+      if (wasmLang) {
+        setIsRunningFile(true);
+        terminalRef.current?.writeRaw(
+          `\r\n\x1b[1;35m▸ Running ${filePath} (${wasmLang.toUpperCase()} WASM)\x1b[0m\r\n`
+        );
+        try {
+          const result = await executeWasmFile(filePath, filesRef.current, {
+            onStatus: (msg) => terminalRef.current?.writeNotice(msg),
+            onStdout: (text) => terminalRef.current?.writeRaw(text),
+            onStderr: (text) => terminalRef.current?.writeRaw(text),
+          });
+          terminalRef.current?.writeRaw(
+            `\x1b[90m✓ Finished (${result.language}) in ${result.elapsedMs.toFixed(
+              0
+            )}ms — exit ${result.exitCode}\x1b[0m\r\n`
+          );
+          if (result.htmlOutput) {
+            setCustomHtmlPreview({
+              title: `PHP Preview — ${filePath}`,
+              html: result.htmlOutput,
+            });
+            setShowPreview(true);
+            setReloadNonce((n) => n + 1);
+          }
+        } catch (err) {
+          terminalRef.current?.writeRaw(
+            `\x1b[31m[error]\x1b[0m ${err instanceof Error ? err.message : String(err)}\r\n`
+          );
+        } finally {
+          setIsRunningFile(false);
+        }
+        return;
+      }
+
+      // JavaScript / TypeScript -> WebContainer Node v24
+      if (webcontainer) {
+        terminalRef.current?.runCommand(`node ${JSON.stringify(filePath)}`);
+      } else {
+        toast.warning("WebContainer is still booting");
+      }
+    },
+    [persistFile, webcontainer]
+  );
+
+  // Switch Browser Sandbox starter templates
   const handleSelectTemplate = useCallback(
     async (nextTemplate: StarterTemplate) => {
+      setWorkspaceMode("browser");
+      setRemoteHealth(null);
       setTemplate(nextTemplate);
       setFiles({ ...nextTemplate.files });
       setEmptyDirs([]);
@@ -496,7 +702,9 @@ export function App() {
       setDirtyFiles(new Set());
       setServers([]);
       setActivePort(null);
+      setCustomHtmlPreview(null);
       setPreviewError(null);
+      resetSqlDatabase();
 
       if (webcontainer) {
         setSandboxStatus("mounting");
@@ -510,7 +718,7 @@ export function App() {
         terminalRef.current?.clear();
         terminalRef.current?.restartShell();
         await startBackgroundDevServer(webcontainer, nextTemplate);
-        toast.success(`Loaded "${nextTemplate.name}" sandbox`);
+        toast.success(`Loaded "${nextTemplate.name}"`);
       } else {
         setReloadNonce((n) => n + 1);
       }
@@ -518,23 +726,76 @@ export function App() {
     [webcontainer, startBackgroundDevServer]
   );
 
+  // Connect to Remote Linux Server
+  const handleConnectRemote = useCallback(
+    async (cfg: RemoteServerConfig, health: RemoteServerHealth) => {
+      saveRemoteConfig(cfg);
+      setRemoteConfig(cfg);
+      setRemoteHealth(health);
+      setWorkspaceMode("remote");
+      setCustomHtmlPreview(null);
+      setServers([]);
+      setActivePort(null);
+      setDirtyFiles(new Set());
+
+      try {
+        const snapshot = await remoteFetchFiles(cfg);
+        setFiles(snapshot.files);
+        setEmptyDirs(snapshot.emptyDirs);
+        const firstFile = Object.keys(snapshot.files).sort()[0] ?? null;
+        setOpenTabs(firstFile ? [firstFile] : []);
+        setActiveFile(firstFile);
+        setShowTerminal(true);
+        toast.success(`Connected to ${health.hostname}`, {
+          description: `${Object.keys(snapshot.files).length} files loaded from ${health.cwd}`,
+        });
+      } catch (err) {
+        toast.error("Connected, but failed to load files", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    []
+  );
+
+  const handleDisconnectRemote = useCallback(() => {
+    setWorkspaceMode("browser");
+    setRemoteHealth(null);
+    void handleSelectTemplate(template);
+    toast.info("Switched back to isolated Browser Sandbox");
+  }, [handleSelectTemplate, template]);
+
   // Apply AI actions
   const applySingleAction = useCallback(
     async (messageId: string, action: AIAction) => {
       if (action.type === "write_file") {
         setFiles((prev) => ({ ...prev, [action.path]: action.content }));
         openFile(action.path);
-        if (webcontainer) {
-          await writeContainerFile(webcontainer, action.path, action.content);
-        }
+        await persistFile(action.path, action.content, false);
         setReloadNonce((n) => n + 1);
         toast.success(`Updated ${action.path}`, { duration: 1600 });
       } else if (action.type === "delete_file") {
         await handleDeletePath(action.path);
       } else if (action.type === "run_command") {
         setShowTerminal(true);
-        terminalRef.current?.runCommand(action.command);
-        toast.info(`Running in terminal: ${action.command}`, { duration: 2000 });
+        const pipMatch = action.command.match(/^pip3?\s+install\s+(.+)$/i);
+        if (workspaceModeRef.current === "browser" && pipMatch) {
+          toast.info(`Installing Python package(s): ${pipMatch[1]}`);
+          try {
+            await installPythonPackage(pipMatch[1], {
+              onStatus: (m) => terminalRef.current?.writeNotice(m),
+              onStdout: (t) => terminalRef.current?.writeRaw(t),
+              onStderr: (t) => terminalRef.current?.writeRaw(t),
+            });
+          } catch (err) {
+            terminalRef.current?.writeRaw(
+              `\x1b[31m[pip error]\x1b[0m ${err instanceof Error ? err.message : String(err)}\r\n`
+            );
+          }
+        } else {
+          terminalRef.current?.runCommand(action.command);
+          toast.info(`Running: ${action.command}`, { duration: 2000 });
+        }
       }
 
       setMessages((prev) =>
@@ -554,7 +815,7 @@ export function App() {
         )
       );
     },
-    [handleDeletePath, openFile, webcontainer]
+    [handleDeletePath, openFile, persistFile]
   );
 
   const applyAllActionsForMessage = useCallback(
@@ -611,12 +872,18 @@ export function App() {
 
       try {
         const recentTerminal = terminalRef.current?.getRecentOutput() ?? "";
+        const runtimeContext =
+          workspaceMode === "remote" && remoteHealth
+            ? `Remote Linux Server (${remoteHealth.hostname}, ${remoteHealth.platform}/${remoteHealth.arch}, cwd: ${remoteHealth.cwd}, toolchains: ${remoteHealth.toolchains.join(", ")})`
+            : "Isolated Browser Sandbox (WebContainer Node.js v24 + Python 3.12 Pyodide + SQLite 3 + Ruby 3.3 + PHP 8 + Lua 5.4 WASM)";
+
         const systemPrompt = buildSystemPrompt(
           aiConfig.mode,
           filesRef.current,
           activeFile,
           aiConfig.includeProjectContext,
-          recentTerminal
+          recentTerminal,
+          runtimeContext
         );
 
         const rawFinal = await streamAICompletion({
@@ -654,7 +921,6 @@ export function App() {
           )
         );
 
-        // Auto-apply file edits if configured in Agent mode
         if (
           aiConfig.mode === "agent" &&
           aiConfig.autoApply &&
@@ -694,7 +960,7 @@ export function App() {
         abortControllerRef.current = null;
       }
     },
-    [aiConfig, messages, activeFile, applySingleAction]
+    [aiConfig, messages, activeFile, workspaceMode, remoteHealth, applySingleAction]
   );
 
   const handleStopGeneration = useCallback(() => {
@@ -724,7 +990,7 @@ export function App() {
   const handleFixErrorWithAI = useCallback((errorText: string) => {
     setShowAI(true);
     setDraftPrompt(
-      `Fix this runtime error from my sandbox preview:\n\`\`\`\n${errorText}\n\`\`\``
+      `Fix this runtime error from my preview:\n\`\`\`\n${errorText}\n\`\`\``
     );
   }, []);
 
@@ -739,92 +1005,129 @@ export function App() {
   }, []);
 
   const aiConfigured = isProviderConfigured(aiConfig);
+  const topRunLabel = activeFile ? getRunnableLabel(activeFile) : null;
 
   return (
     <div className="flex flex-col h-screen w-screen bg-[#0b0d12] text-slate-100 overflow-hidden">
       <Toaster
-        theme="dark"
+        theme={theme}
         position="bottom-right"
         toastOptions={{
-          style: {
-            background: "#151924",
-            border: "1px solid rgba(255,255,255,0.09)",
-            color: "#e2e8f0",
-          },
+          style:
+            theme === "dark"
+              ? {
+                  background: "#151924",
+                  border: "1px solid rgba(255,255,255,0.09)",
+                  color: "#e2e8f0",
+                }
+              : {
+                  background: "#ffffff",
+                  border: "1px solid rgba(15,23,42,0.12)",
+                  color: "#0f172a",
+                },
         }}
       />
 
       {/* Top IDE Header */}
-      <header className="flex items-center justify-between gap-3 px-3 h-11 bg-[#0e1118] border-b border-white/[0.07] shrink-0 select-none">
-        {/* Left: Brand & Template */}
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500/25 to-cyan-500/20 border border-indigo-400/30 flex items-center justify-center shrink-0">
-              <Code2 className="w-4 h-4 text-indigo-300" />
+      <header className="flex items-center justify-between gap-2 px-3 h-11 bg-[#0e1118] border-b border-white/[0.07] shrink-0 select-none">
+        {/* Left: Brand, Templates, Remote Linux & Runtime Status */}
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500/25 to-cyan-500/20 border border-indigo-400/35 flex items-center justify-center shrink-0">
+              <Code2 className="w-4 h-4 text-indigo-400" />
             </div>
             <div className="hidden sm:flex flex-col leading-tight">
-              <span className="text-[13px] font-semibold tracking-tight text-slate-100">
-                CloudCode
+              <span className="text-[13.5px] font-bold tracking-tight text-slate-100">
+                Code0
               </span>
-              <span className="text-[10px] text-slate-500">
-                Browser Sandbox IDE
+              <span className="text-[9.5px] text-slate-500">
+                Polyglot &amp; Linux IDE
               </span>
             </div>
           </div>
 
           <span className="h-4 w-[1px] bg-white/10 hidden sm:block" />
 
-          {/* Template selector button */}
+          {/* Template switcher */}
           <button
             type="button"
             onClick={() => setTemplateModalOpen(true)}
-            className="ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#151924] hover:bg-[#1c2233] border border-white/[0.08] text-xs text-slate-200 max-w-[200px]"
-            title="Switch sandbox starter template or reset session"
+            className="ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#151924] hover:bg-[#1c2233] border border-white/[0.08] text-xs text-slate-200 max-w-[185px]"
+            title="Switch sandbox starter template (Node, Python, SQLite, Ruby, PHP, Lua, React)"
           >
             <Boxes className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-            <span className="truncate">{template.name}</span>
+            <span className="truncate">
+              {workspaceMode === "remote" ? "Templates" : template.name}
+            </span>
+          </button>
+
+          {/* Remote Linux Server / SSH connector */}
+          <button
+            type="button"
+            onClick={() => setRemoteModalOpen(true)}
+            className={`ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap ${
+              workspaceMode === "remote"
+                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                : "bg-[#151924] hover:bg-[#1c2233] border-white/[0.08] text-slate-300"
+            }`}
+            title="Connect your own Linux server over SSH tunnel or HTTPS"
+          >
+            <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="hidden md:inline">
+              {workspaceMode === "remote" && remoteHealth
+                ? `SSH: ${remoteHealth.hostname}`
+                : "Linux SSH"}
+            </span>
           </button>
 
           {/* Sandbox status pill */}
-          <div
-            className={`hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border ${
-              sandboxStatus === "ready"
-                ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
-                : sandboxStatus === "unsupported" || sandboxStatus === "error"
-                ? "bg-rose-500/10 border-rose-500/25 text-rose-300"
-                : "bg-amber-500/10 border-amber-500/25 text-amber-300"
-            }`}
-          >
-            <Cpu className="w-3 h-3" />
-            <span>
-              {sandboxStatus === "ready"
-                ? "WebContainer Ready"
-                : sandboxStatus === "booting"
-                ? "Booting Sandbox..."
-                : sandboxStatus === "mounting"
-                ? "Mounting Files..."
-                : sandboxStatus === "unsupported"
-                ? "Static Fallback"
-                : "Sandbox Error"}
-            </span>
-          </div>
+          {workspaceMode === "browser" && (
+            <div
+              className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border whitespace-nowrap ${
+                sandboxStatus === "ready"
+                  ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                  : sandboxStatus === "unsupported" || sandboxStatus === "error"
+                  ? "bg-amber-500/10 border-amber-500/25 text-amber-300"
+                  : "bg-amber-500/10 border-amber-500/25 text-amber-300"
+              }`}
+            >
+              <Cpu className="w-3 h-3" />
+              <span>
+                {sandboxStatus === "ready"
+                  ? "Sandbox Ready"
+                  : sandboxStatus === "booting"
+                  ? "Booting..."
+                  : sandboxStatus === "mounting"
+                  ? "Mounting..."
+                  : "WASM Ready"}
+              </span>
+            </div>
+          )}
         </div>
 
-        {/* Center/Right: Run, Layout Toggles, BYOK AI Key, Export */}
-        <div className="flex items-center gap-1.5">
-          {template.startCommand && (
+        {/* Right: Run, Layout Toggles, BYOK AI Key, Theme, Export */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {(topRunLabel || (workspaceMode === "browser" && template.startCommand)) && (
             <button
               type="button"
               onClick={() => {
-                setShowTerminal(true);
-                terminalRef.current?.runCommand(template.startCommand!);
+                if (activeFile && topRunLabel) {
+                  void handleRunActiveFile(activeFile);
+                } else if (template.startCommand) {
+                  setShowTerminal(true);
+                  terminalRef.current?.runCommand(template.startCommand);
+                }
               }}
-              disabled={sandboxStatus !== "ready"}
-              className="ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-200 text-xs font-medium disabled:opacity-40"
-              title={`Run "${template.startCommand}" in terminal`}
+              disabled={isRunningFile}
+              className="ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-200 text-xs font-medium disabled:opacity-40 whitespace-nowrap"
+              title="Run active file or project start command"
             >
-              <Play className="w-3 h-3 fill-current" />
-              <span className="hidden sm:inline">Run</span>
+              {isRunningFile ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Play className="w-3 h-3 fill-current" />
+              )}
+              <span className="hidden sm:inline">{topRunLabel || "Run"}</span>
             </button>
           )}
 
@@ -884,7 +1187,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className={`ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium ${
+            className={`ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap ${
               aiConfigured
                 ? "bg-[#151924] hover:bg-[#1c2233] border-white/[0.08] text-slate-200"
                 : "bg-indigo-500/18 hover:bg-indigo-500/28 border-indigo-400/40 text-indigo-200"
@@ -892,8 +1195,8 @@ export function App() {
             title="Configure BYOK AI API keys"
           >
             <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
-            <span className="hidden md:inline">
-              {aiConfigured ? "AI Keys" : "Add API Key"}
+            <span className="hidden lg:inline">
+              {aiConfigured ? "AI Keys" : "API Key"}
             </span>
             <span
               className={`w-1.5 h-1.5 rounded-full ${
@@ -902,15 +1205,18 @@ export function App() {
             />
           </button>
 
+          {/* Full-system Dark / White theme toggle */}
           <button
             type="button"
-            onClick={() =>
-              setEditorTheme((t) => (t === "dark" ? "light" : "dark"))
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            title={
+              theme === "dark"
+                ? "Switch entire IDE to White / Light theme"
+                : "Switch entire IDE to Dark theme"
             }
-            title="Toggle editor color theme"
             className="ide-btn p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-white/[0.07]"
           >
-            {editorTheme === "dark" ? (
+            {theme === "dark" ? (
               <Sun className="w-4 h-4" />
             ) : (
               <Moon className="w-4 h-4" />
@@ -919,9 +1225,16 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => void downloadWorkspaceAsZip(files, template.id)}
+            onClick={() =>
+              void downloadWorkspaceAsZip(
+                files,
+                workspaceMode === "remote" && remoteHealth
+                  ? remoteHealth.hostname
+                  : template.id
+              )
+            }
             title="Download workspace as ZIP"
-            className="ide-btn hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-white/[0.07] text-xs"
+            className="ide-btn hidden sm:inline-flex items-center gap-1 p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-white/[0.07] text-xs"
           >
             <Download className="w-3.5 h-3.5" />
           </button>
@@ -945,11 +1258,16 @@ export function App() {
                 onDeletePath={(p) => void handleDeletePath(p)}
                 onRenamePath={(o, n) => void handleRenamePath(o, n)}
                 onUploadFiles={(u) => void handleUploadFiles(u)}
-                onSyncFromSandbox={() => void handleSyncFromSandbox()}
+                onSyncFromSandbox={() => void handleSyncWorkspace()}
                 onDownloadZip={() =>
                   void downloadWorkspaceAsZip(files, template.id)
                 }
                 isSyncing={isSyncing}
+                workspaceLabel={
+                  workspaceMode === "remote" && remoteHealth
+                    ? `SSH • ${remoteHealth.hostname}`
+                    : "Browser VFS"
+                }
               />
             </div>
             <ResizeHandle
@@ -969,7 +1287,11 @@ export function App() {
               openTabs={openTabs}
               activeFile={activeFile}
               dirtyFiles={dirtyFiles}
-              theme={editorTheme}
+              theme={theme}
+              autoSave={autoSave}
+              isRunningFile={isRunningFile}
+              onToggleAutoSave={handleToggleAutoSave}
+              onRunActiveFile={(p) => void handleRunActiveFile(p)}
               onSelectTab={openFile}
               onCloseTab={handleCloseTab}
               onChangeContent={handleEditorChange}
@@ -992,8 +1314,12 @@ export function App() {
               <div style={{ height: terminalHeight }} className="shrink-0">
                 <TerminalPanel
                   ref={terminalRef}
+                  workspaceMode={workspaceMode}
                   webcontainer={webcontainer}
                   sandboxStatus={sandboxStatus}
+                  remoteConfig={workspaceMode === "remote" ? remoteConfig : null}
+                  remoteHealth={remoteHealth}
+                  theme={theme}
                   startCommand={template.startCommand}
                   onAskAIFixTerminal={handleDebugTerminalWithAI}
                 />
@@ -1018,6 +1344,8 @@ export function App() {
                 onSelectPort={setActivePort}
                 sandboxStatus={sandboxStatus}
                 files={files}
+                customHtmlPreview={customHtmlPreview}
+                onClearCustomPreview={() => setCustomHtmlPreview(null)}
                 previewError={previewError}
                 onDismissError={() => setPreviewError(null)}
                 onFixErrorWithAI={handleFixErrorWithAI}
@@ -1064,27 +1392,38 @@ export function App() {
 
       {/* Bottom Status Bar */}
       <footer className="flex items-center justify-between px-3 h-6 bg-[#0b0e15] border-t border-white/[0.06] text-[11px] text-slate-400 shrink-0 select-none">
-        <div className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-1.5">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="inline-flex items-center gap-1.5 truncate">
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                sandboxStatus === "ready"
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                workspaceMode === "remote"
+                  ? "bg-emerald-400"
+                  : sandboxStatus === "ready"
                   ? "bg-emerald-400"
                   : sandboxStatus === "unsupported" || sandboxStatus === "error"
-                  ? "bg-rose-400"
+                  ? "bg-amber-400"
                   : "bg-amber-400 animate-pulse"
               }`}
             />
-            Isolated Browser Session
+            {workspaceMode === "remote" && remoteHealth
+              ? `Remote Linux: ${remoteHealth.hostname} (${remoteHealth.cwd})`
+              : "Browser Sandbox • JS/TS/Py/SQL/Rb/PHP/Lua"}
           </span>
           {servers.length > 0 && (
-            <span className="text-emerald-300 font-mono tabular-nums">
+            <span className="text-emerald-300 font-mono tabular-nums shrink-0">
               {servers.map((s) => `:${s.port}`).join(" ")} live
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-3 tabular-nums">
+        <div className="flex items-center gap-3 tabular-nums shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleAutoSave}
+            className="hover:text-slate-100"
+          >
+            Auto-Save: {autoSave ? "On" : "Off"}
+          </button>
           {activeFile && (
             <>
               <span>
@@ -1121,6 +1460,15 @@ export function App() {
         currentTemplateId={template.id}
         onClose={() => setTemplateModalOpen(false)}
         onSelectTemplate={(tpl) => void handleSelectTemplate(tpl)}
+      />
+
+      <RemoteServerModal
+        open={remoteModalOpen}
+        config={remoteConfig}
+        connectedHealth={remoteHealth}
+        onClose={() => setRemoteModalOpen(false)}
+        onConnect={(cfg, health) => void handleConnectRemote(cfg, health)}
+        onDisconnect={handleDisconnectRemote}
       />
     </div>
   );
