@@ -7,6 +7,7 @@ import {
   Cpu,
   Download,
   Globe,
+  Home,
   KeyRound,
   Loader2,
   Moon,
@@ -57,6 +58,17 @@ import {
   type RemoteServerHealth,
 } from "./services/remoteLinux";
 import {
+  clearAllWorkspaces,
+  createWorkspaceFromTemplate,
+  deleteSavedWorkspace,
+  getLastWorkspaceId,
+  listSavedWorkspaces,
+  renameSavedWorkspace,
+  saveWorkspace,
+  setLastWorkspaceId,
+  type SavedWorkspace,
+} from "./services/workspaceStorage";
+import {
   buildSystemPrompt,
   isProviderConfigured,
   loadAIConfig,
@@ -66,6 +78,7 @@ import {
 } from "./services/aiProviders";
 import { downloadWorkspaceAsZip } from "./services/zipExport";
 import { getMonacoLanguage, normalizePath } from "./utils/fileUtils";
+import { LandingPage } from "./components/LandingPage";
 import { FileExplorer } from "./components/FileExplorer";
 import { CodeEditor } from "./components/CodeEditor";
 import { TerminalPanel, type TerminalHandle } from "./components/TerminalPanel";
@@ -102,6 +115,20 @@ function loadInitialAutoSave(): boolean {
 }
 
 export function App() {
+  // Top-level navigation: Landing Page first, then IDE
+  const [view, setView] = useState<"landing" | "ide">("landing");
+
+  // Browser-local workspace history (IndexedDB)
+  const [recentWorkspaces, setRecentWorkspaces] = useState<SavedWorkspace[]>([]);
+  const [lastWorkspaceId, setLastWsIdState] = useState<string | null>(() =>
+    getLastWorkspaceId()
+  );
+  const [activeWorkspaceMeta, setActiveWorkspaceMeta] = useState<{
+    id: string;
+    name: string;
+    createdAt: number;
+  } | null>(null);
+
   // System theme & auto-save preferences
   const [theme, setTheme] = useState<"dark" | "light">(loadInitialTheme);
   const [autoSave, setAutoSave] = useState<boolean>(loadInitialAutoSave);
@@ -129,12 +156,13 @@ export function App() {
 
   // Browser sandbox state
   const [webcontainer, setWebcontainer] = useState<WebContainer | null>(null);
-  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus>("booting");
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus>("idle");
   const [servers, setServers] = useState<RunningServer[]>([]);
   const [activePort, setActivePort] = useState<number | null>(null);
   const [customHtmlPreview, setCustomHtmlPreview] = useState<{
     title: string;
     html: string;
+    nonce: number;
   } | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -148,7 +176,7 @@ export function App() {
 
   const [explorerWidth, setExplorerWidth] = useState(212);
   const [terminalHeight, setTerminalHeight] = useState(200);
-  const [previewWidth, setPreviewWidth] = useState(355);
+  const [previewWidth, setPreviewWidth] = useState(370);
   const [aiWidth, setAiWidth] = useState(295);
 
   // Modals
@@ -166,16 +194,86 @@ export function App() {
   const terminalRef = useRef<TerminalHandle>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const devProcessRef = useRef<{ kill: () => void } | null>(null);
+  const wcListenersAttachedRef = useRef(false);
+
   const filesRef = useRef<FileMap>(files);
   filesRef.current = files;
+  const emptyDirsRef = useRef<string[]>(emptyDirs);
+  emptyDirsRef.current = emptyDirs;
+  const openTabsRef = useRef<string[]>(openTabs);
+  openTabsRef.current = openTabs;
+  const activeFileRef = useRef<string | null>(activeFile);
+  activeFileRef.current = activeFile;
   const autoSaveRef = useRef<boolean>(autoSave);
   autoSaveRef.current = autoSave;
   const workspaceModeRef = useRef(workspaceMode);
   workspaceModeRef.current = workspaceMode;
   const remoteConfigRef = useRef(remoteConfig);
   remoteConfigRef.current = remoteConfig;
+  const activeWsMetaRef = useRef(activeWorkspaceMeta);
+  activeWsMetaRef.current = activeWorkspaceMeta;
+  const templateRef = useRef(template);
+  templateRef.current = template;
 
   const autoSaveTimersRef = useRef<Map<string, number>>(new Map());
+  const idbSaveTimerRef = useRef<number | null>(null);
+
+  // Load saved workspaces from browser IndexedDB on mount
+  const refreshRecentWorkspaces = useCallback(async () => {
+    const list = await listSavedWorkspaces();
+    setRecentWorkspaces(list);
+    setLastWsIdState(getLastWorkspaceId());
+  }, []);
+
+  useEffect(() => {
+    void refreshRecentWorkspaces();
+  }, [refreshRecentWorkspaces]);
+
+  // Flush current browser workspace into IndexedDB
+  const persistCurrentWorkspaceToBrowser = useCallback(async () => {
+    if (workspaceModeRef.current !== "browser") return;
+    const meta = activeWsMetaRef.current;
+    if (!meta) return;
+    const ws: SavedWorkspace = {
+      id: meta.id,
+      name: meta.name,
+      templateId: templateRef.current.id,
+      templateBadge: templateRef.current.badge,
+      files: { ...filesRef.current },
+      emptyDirs: [...emptyDirsRef.current],
+      openTabs: [...openTabsRef.current],
+      activeFile: activeFileRef.current,
+      createdAt: meta.createdAt,
+      updatedAt: Date.now(),
+    };
+    await saveWorkspace(ws);
+    setLastWorkspaceId(ws.id);
+    setLastWsIdState(ws.id);
+    await refreshRecentWorkspaces();
+  }, [refreshRecentWorkspaces]);
+
+  // Auto-persist workspace snapshot to IndexedDB whenever files/tabs change in IDE
+  useEffect(() => {
+    if (view !== "ide" || workspaceMode !== "browser" || !activeWorkspaceMeta) {
+      return;
+    }
+    if (idbSaveTimerRef.current) window.clearTimeout(idbSaveTimerRef.current);
+    idbSaveTimerRef.current = window.setTimeout(() => {
+      void persistCurrentWorkspaceToBrowser();
+    }, 650);
+    return () => {
+      if (idbSaveTimerRef.current) window.clearTimeout(idbSaveTimerRef.current);
+    };
+  }, [
+    view,
+    workspaceMode,
+    activeWorkspaceMeta,
+    files,
+    emptyDirs,
+    openTabs,
+    activeFile,
+    persistCurrentWorkspaceToBrowser,
+  ]);
 
   // Sync full-system Dark / Light theme on <html>
   useEffect(() => {
@@ -247,30 +345,25 @@ export function App() {
     []
   );
 
-  // Boot WebContainer once on mount
-  useEffect(() => {
-    let cancelled = false;
-    const unsubscribers: Array<() => void> = [];
-
-    async function boot() {
+  // Ensure WebContainer is booted (lazy boot on first IDE entry) and mount workspace files
+  const mountFilesIntoWebContainer = useCallback(
+    async (wsFiles: FileMap, tpl: StarterTemplate) => {
       if (!isCrossOriginIsolated()) {
         setSandboxStatus("unsupported");
-        toast.warning("Cross-Origin Isolation not detected", {
-          description:
-            "WebContainer requires COOP/COEP headers. WASM languages (Python/SQL/Ruby/PHP/Lua) & Remote Linux still work.",
-        });
         return;
       }
 
       try {
-        setSandboxStatus("booting");
-        const wc = await bootWebContainer();
-        if (cancelled) return;
+        let wc = webcontainer;
+        if (!wc) {
+          setSandboxStatus("booting");
+          wc = await bootWebContainer();
+          setWebcontainer(wc);
+        }
 
-        setWebcontainer(wc);
-        setSandboxStatus("mounting");
+        if (!wcListenersAttachedRef.current) {
+          wcListenersAttachedRef.current = true;
 
-        unsubscribers.push(
           wc.on("server-ready", (port, url) => {
             setServers((prev) => {
               const filtered = prev.filter((s) => s.port !== port);
@@ -278,10 +371,8 @@ export function App() {
             });
             setActivePort((curr) => curr ?? port);
             setReloadNonce((n) => n + 1);
-          })
-        );
+          });
 
-        unsubscribers.push(
           wc.on("port", (port, type, url) => {
             if (type === "open") {
               setServers((prev) => {
@@ -293,10 +384,8 @@ export function App() {
               setServers((prev) => prev.filter((s) => s.port !== port));
               setActivePort((curr) => (curr === port ? null : curr));
             }
-          })
-        );
+          });
 
-        unsubscribers.push(
           wc.on("preview-message", (msg) => {
             if (
               msg.type === "PREVIEW_UNCAUGHT_EXCEPTION" ||
@@ -309,33 +398,97 @@ export function App() {
                   : "Runtime error detected in preview";
               setPreviewError(detail);
             }
-          })
-        );
+          });
+        }
 
-        await wipeAndMountWorkspace(wc, DEFAULT_TEMPLATE.files);
-        if (cancelled) return;
-
+        setSandboxStatus("mounting");
+        try {
+          devProcessRef.current?.kill();
+        } catch {
+          // Ignore
+        }
+        setServers([]);
+        setActivePort(null);
+        await wipeAndMountWorkspace(wc, wsFiles);
         setSandboxStatus("ready");
-        await startBackgroundDevServer(wc, DEFAULT_TEMPLATE);
+        terminalRef.current?.clear();
+        terminalRef.current?.restartShell();
+        await startBackgroundDevServer(wc, tpl);
       } catch (err) {
-        if (cancelled) return;
         setSandboxStatus("error");
         toast.error("Failed to boot browser sandbox", {
           description: err instanceof Error ? err.message : String(err),
         });
       }
-    }
+    },
+    [webcontainer, startBackgroundDevServer]
+  );
 
-    void boot();
+  // Open an existing saved workspace from Landing Page
+  const handleOpenSavedWorkspace = useCallback(
+    async (ws: SavedWorkspace) => {
+      const matchedTpl =
+        STARTER_TEMPLATES.find((t) => t.id === ws.templateId) ??
+        DEFAULT_TEMPLATE;
 
-    return () => {
-      cancelled = true;
-      unsubscribers.forEach((fn) => fn());
-    };
-  }, [startBackgroundDevServer]);
+      setWorkspaceMode("browser");
+      setRemoteHealth(null);
+      setTemplate(matchedTpl);
+      setActiveWorkspaceMeta({
+        id: ws.id,
+        name: ws.name,
+        createdAt: ws.createdAt,
+      });
+      setFiles({ ...ws.files });
+      setEmptyDirs([...(ws.emptyDirs ?? [])]);
+      const validTabs = (ws.openTabs ?? []).filter(
+        (p) => ws.files[p] !== undefined
+      );
+      const fallbackFile = Object.keys(ws.files).sort()[0] ?? null;
+      const nextActive =
+        ws.activeFile && ws.files[ws.activeFile] !== undefined
+          ? ws.activeFile
+          : validTabs[0] ?? fallbackFile;
+      setOpenTabs(
+        validTabs.length > 0 ? validTabs : nextActive ? [nextActive] : []
+      );
+      setActiveFile(nextActive);
+      setDirtyFiles(new Set());
+      setCustomHtmlPreview(null);
+      setPreviewError(null);
+      resetSqlDatabase();
+      setLastWorkspaceId(ws.id);
+      setLastWsIdState(ws.id);
+      setView("ide");
 
-  // Global keyboard shortcuts
+      await mountFilesIntoWebContainer(ws.files, matchedTpl);
+    },
+    [mountFilesIntoWebContainer]
+  );
+
+  // Create a fresh workspace from a template (from Landing Page or Template Modal)
+  const handleCreateFromTemplate = useCallback(
+    async (tpl: StarterTemplate) => {
+      const ws = createWorkspaceFromTemplate(tpl);
+      await saveWorkspace(ws);
+      setLastWorkspaceId(ws.id);
+      setLastWsIdState(ws.id);
+      await refreshRecentWorkspaces();
+      await handleOpenSavedWorkspace(ws);
+      toast.success(`Created "${ws.name}"`);
+    },
+    [handleOpenSavedWorkspace, refreshRecentWorkspaces]
+  );
+
+  // Return to Landing Page (flushing current browser workspace to IndexedDB first)
+  const handleGoHome = useCallback(async () => {
+    await persistCurrentWorkspaceToBrowser();
+    setView("landing");
+  }, [persistCurrentWorkspaceToBrowser]);
+
+  // Global keyboard shortcuts (when inside IDE)
   useEffect(() => {
+    if (view !== "ide") return;
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
@@ -356,9 +509,9 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [view]);
 
-  // File operations (work seamlessly in BOTH Browser Sandbox & Remote Linux mode)
+  // File operations
   const openFile = useCallback((rawPath: string) => {
     const path = normalizePath(rawPath);
     setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
@@ -436,8 +589,9 @@ export function App() {
       }
       const content = filesRef.current[path] ?? "";
       void persistFile(path, content, true);
+      void persistCurrentWorkspaceToBrowser();
     },
-    [persistFile]
+    [persistFile, persistCurrentWorkspaceToBrowser]
   );
 
   const handleCloseTab = useCallback(
@@ -607,15 +761,13 @@ export function App() {
     }
   }, [webcontainer]);
 
-  // Smart Multi-Language Runner (Browser WASM + WebContainer + Remote Linux)
+  // Smart Multi-Language Runner
   const handleRunActiveFile = useCallback(
     async (filePath: string) => {
       setShowTerminal(true);
       const currentContent = filesRef.current[filePath] ?? "";
-      // Ensure latest file edits are saved before execution
       await persistFile(filePath, currentContent, false);
 
-      // Remote Linux mode: run natively on the user's Linux server!
       if (workspaceModeRef.current === "remote") {
         const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
         const q = JSON.stringify(filePath);
@@ -643,7 +795,6 @@ export function App() {
         return;
       }
 
-      // Browser Sandbox mode: WASM runtimes (Python, SQL, Lua, Ruby, PHP)
       const wasmLang = detectWasmLanguage(filePath);
       if (wasmLang) {
         setIsRunningFile(true);
@@ -663,8 +814,9 @@ export function App() {
           );
           if (result.htmlOutput) {
             setCustomHtmlPreview({
-              title: `PHP Preview — ${filePath}`,
+              title: `PHP — ${filePath}`,
               html: result.htmlOutput,
+              nonce: Date.now(),
             });
             setShowPreview(true);
             setReloadNonce((n) => n + 1);
@@ -679,7 +831,6 @@ export function App() {
         return;
       }
 
-      // JavaScript / TypeScript -> WebContainer Node v24
       if (webcontainer) {
         terminalRef.current?.runCommand(`node ${JSON.stringify(filePath)}`);
       } else {
@@ -687,43 +838,6 @@ export function App() {
       }
     },
     [persistFile, webcontainer]
-  );
-
-  // Switch Browser Sandbox starter templates
-  const handleSelectTemplate = useCallback(
-    async (nextTemplate: StarterTemplate) => {
-      setWorkspaceMode("browser");
-      setRemoteHealth(null);
-      setTemplate(nextTemplate);
-      setFiles({ ...nextTemplate.files });
-      setEmptyDirs([]);
-      setOpenTabs([nextTemplate.defaultOpenFile]);
-      setActiveFile(nextTemplate.defaultOpenFile);
-      setDirtyFiles(new Set());
-      setServers([]);
-      setActivePort(null);
-      setCustomHtmlPreview(null);
-      setPreviewError(null);
-      resetSqlDatabase();
-
-      if (webcontainer) {
-        setSandboxStatus("mounting");
-        try {
-          devProcessRef.current?.kill();
-        } catch {
-          // Ignore
-        }
-        await wipeAndMountWorkspace(webcontainer, nextTemplate.files);
-        setSandboxStatus("ready");
-        terminalRef.current?.clear();
-        terminalRef.current?.restartShell();
-        await startBackgroundDevServer(webcontainer, nextTemplate);
-        toast.success(`Loaded "${nextTemplate.name}"`);
-      } else {
-        setReloadNonce((n) => n + 1);
-      }
-    },
-    [webcontainer, startBackgroundDevServer]
   );
 
   // Connect to Remote Linux Server
@@ -737,6 +851,7 @@ export function App() {
       setServers([]);
       setActivePort(null);
       setDirtyFiles(new Set());
+      setView("ide");
 
       try {
         const snapshot = await remoteFetchFiles(cfg);
@@ -761,9 +876,9 @@ export function App() {
   const handleDisconnectRemote = useCallback(() => {
     setWorkspaceMode("browser");
     setRemoteHealth(null);
-    void handleSelectTemplate(template);
-    toast.info("Switched back to isolated Browser Sandbox");
-  }, [handleSelectTemplate, template]);
+    setView("landing");
+    toast.info("Disconnected from remote Linux server");
+  }, []);
 
   // Apply AI actions
   const applySingleAction = useCallback(
@@ -1008,7 +1123,7 @@ export function App() {
   const topRunLabel = activeFile ? getRunnableLabel(activeFile) : null;
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-[#0b0d12] text-slate-100 overflow-hidden">
+    <>
       <Toaster
         theme={theme}
         position="bottom-right"
@@ -1028,419 +1143,474 @@ export function App() {
         }}
       />
 
-      {/* Top IDE Header */}
-      <header className="flex items-center justify-between gap-2 px-3 h-11 bg-[#0e1118] border-b border-white/[0.07] shrink-0 select-none">
-        {/* Left: Brand, Templates, Remote Linux & Runtime Status */}
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500/25 to-cyan-500/20 border border-indigo-400/35 flex items-center justify-center shrink-0">
-              <Code2 className="w-4 h-4 text-indigo-400" />
-            </div>
-            <div className="hidden sm:flex flex-col leading-tight">
-              <span className="text-[13.5px] font-bold tracking-tight text-slate-100">
-                Code0
-              </span>
-              <span className="text-[9.5px] text-slate-500">
-                Polyglot &amp; Linux IDE
-              </span>
-            </div>
-          </div>
+      {view === "landing" ? (
+        <LandingPage
+          recentWorkspaces={recentWorkspaces}
+          lastWorkspaceId={lastWorkspaceId}
+          theme={theme}
+          aiConfigured={aiConfigured}
+          onToggleTheme={() =>
+            setTheme((t) => (t === "dark" ? "light" : "dark"))
+          }
+          onOpenWorkspace={(ws) => void handleOpenSavedWorkspace(ws)}
+          onCreateFromTemplate={(tpl) => void handleCreateFromTemplate(tpl)}
+          onDeleteWorkspace={async (id) => {
+            await deleteSavedWorkspace(id);
+            await refreshRecentWorkspaces();
+            toast.success("Workspace removed from browser storage", {
+              duration: 1600,
+            });
+          }}
+          onRenameWorkspace={async (id, name) => {
+            await renameSavedWorkspace(id, name);
+            await refreshRecentWorkspaces();
+          }}
+          onClearHistory={async () => {
+            await clearAllWorkspaces();
+            await refreshRecentWorkspaces();
+            toast.info("Cleared all saved browser workspaces");
+          }}
+          onOpenRemoteModal={() => setRemoteModalOpen(true)}
+          onOpenAISettings={() => setSettingsOpen(true)}
+        />
+      ) : (
+        <div className="flex flex-col h-screen w-screen bg-[#0b0d12] text-slate-100 overflow-hidden">
+          {/* Top IDE Header */}
+          <header className="flex items-center justify-between gap-2 px-3 h-11 bg-[#0e1118] border-b border-white/[0.07] shrink-0 select-none">
+            {/* Left: Home/Brand, Templates, Remote Linux & Runtime Status */}
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => void handleGoHome()}
+                title="Back to Code0 Home & Recent Workspaces"
+                className="ide-btn flex items-center gap-2 shrink-0 pr-1 rounded-lg hover:bg-white/[0.05]"
+              >
+                <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500/25 to-cyan-500/20 border border-indigo-400/35 flex items-center justify-center shrink-0">
+                  <Code2 className="w-4 h-4 text-indigo-400" />
+                </div>
+                <div className="hidden sm:flex flex-col text-left leading-tight">
+                  <span className="text-[13.5px] font-bold tracking-tight text-slate-100">
+                    Code0
+                  </span>
+                  <span className="text-[9.5px] text-slate-500 inline-flex items-center gap-0.5">
+                    <Home className="w-2.5 h-2.5" />
+                    Home
+                  </span>
+                </div>
+              </button>
 
-          <span className="h-4 w-[1px] bg-white/10 hidden sm:block" />
+              <span className="h-4 w-[1px] bg-white/10 hidden sm:block" />
 
-          {/* Template switcher */}
-          <button
-            type="button"
-            onClick={() => setTemplateModalOpen(true)}
-            className="ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#151924] hover:bg-[#1c2233] border border-white/[0.08] text-xs text-slate-200 max-w-[185px]"
-            title="Switch sandbox starter template (Node, Python, SQLite, Ruby, PHP, Lua, React)"
-          >
-            <Boxes className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-            <span className="truncate">
-              {workspaceMode === "remote" ? "Templates" : template.name}
-            </span>
-          </button>
+              {/* Template switcher / current workspace name */}
+              <button
+                type="button"
+                onClick={() => setTemplateModalOpen(true)}
+                className="ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#151924] hover:bg-[#1c2233] border border-white/[0.08] text-xs text-slate-200 max-w-[185px]"
+                title="Switch template or start a new browser workspace"
+              >
+                <Boxes className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                <span className="truncate">
+                  {workspaceMode === "remote"
+                    ? "Templates"
+                    : activeWorkspaceMeta?.name || template.name}
+                </span>
+              </button>
 
-          {/* Remote Linux Server / SSH connector */}
-          <button
-            type="button"
-            onClick={() => setRemoteModalOpen(true)}
-            className={`ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap ${
-              workspaceMode === "remote"
-                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                : "bg-[#151924] hover:bg-[#1c2233] border-white/[0.08] text-slate-300"
-            }`}
-            title="Connect your own Linux server over SSH tunnel or HTTPS"
-          >
-            <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="hidden md:inline">
-              {workspaceMode === "remote" && remoteHealth
-                ? `SSH: ${remoteHealth.hostname}`
-                : "Linux SSH"}
-            </span>
-          </button>
+              {/* Remote Linux Server / SSH connector */}
+              <button
+                type="button"
+                onClick={() => setRemoteModalOpen(true)}
+                className={`ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap ${
+                  workspaceMode === "remote"
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                    : "bg-[#151924] hover:bg-[#1c2233] border-white/[0.08] text-slate-300"
+                }`}
+                title="Connect your own Linux server over SSH tunnel or HTTPS"
+              >
+                <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="hidden md:inline">
+                  {workspaceMode === "remote" && remoteHealth
+                    ? `SSH: ${remoteHealth.hostname}`
+                    : "Linux SSH"}
+                </span>
+              </button>
 
-          {/* Sandbox status pill */}
-          {workspaceMode === "browser" && (
-            <div
-              className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border whitespace-nowrap ${
-                sandboxStatus === "ready"
-                  ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
-                  : sandboxStatus === "unsupported" || sandboxStatus === "error"
-                  ? "bg-amber-500/10 border-amber-500/25 text-amber-300"
-                  : "bg-amber-500/10 border-amber-500/25 text-amber-300"
-              }`}
-            >
-              <Cpu className="w-3 h-3" />
-              <span>
-                {sandboxStatus === "ready"
-                  ? "Sandbox Ready"
-                  : sandboxStatus === "booting"
-                  ? "Booting..."
-                  : sandboxStatus === "mounting"
-                  ? "Mounting..."
-                  : "WASM Ready"}
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* Right: Run, Layout Toggles, BYOK AI Key, Theme, Export */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {(topRunLabel || (workspaceMode === "browser" && template.startCommand)) && (
-            <button
-              type="button"
-              onClick={() => {
-                if (activeFile && topRunLabel) {
-                  void handleRunActiveFile(activeFile);
-                } else if (template.startCommand) {
-                  setShowTerminal(true);
-                  terminalRef.current?.runCommand(template.startCommand);
-                }
-              }}
-              disabled={isRunningFile}
-              className="ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-200 text-xs font-medium disabled:opacity-40 whitespace-nowrap"
-              title="Run active file or project start command"
-            >
-              {isRunningFile ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <Play className="w-3 h-3 fill-current" />
+              {/* Sandbox status pill */}
+              {workspaceMode === "browser" && (
+                <div
+                  className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border whitespace-nowrap ${
+                    sandboxStatus === "ready"
+                      ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                      : "bg-amber-500/10 border-amber-500/25 text-amber-300"
+                  }`}
+                >
+                  <Cpu className="w-3 h-3" />
+                  <span>
+                    {sandboxStatus === "ready"
+                      ? "Sandbox Ready"
+                      : sandboxStatus === "booting"
+                      ? "Booting..."
+                      : sandboxStatus === "mounting"
+                      ? "Mounting..."
+                      : "WASM Ready"}
+                  </span>
+                </div>
               )}
-              <span className="hidden sm:inline">{topRunLabel || "Run"}</span>
-            </button>
-          )}
-
-          {/* Panel toggles */}
-          <div className="flex items-center bg-[#151924] rounded-lg p-0.5 border border-white/[0.07]">
-            <button
-              type="button"
-              onClick={() => setShowExplorer((v) => !v)}
-              title="Toggle Explorer (Ctrl/⌘B)"
-              className={`p-1.5 rounded-md transition-colors ${
-                showExplorer
-                  ? "bg-white/10 text-slate-100"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <PanelLeft className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowTerminal((v) => !v)}
-              title="Toggle Terminal (Ctrl/⌘J)"
-              className={`p-1.5 rounded-md transition-colors ${
-                showTerminal
-                  ? "bg-white/10 text-slate-100"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <TerminalIcon className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowPreview((v) => !v)}
-              title="Toggle Live Preview"
-              className={`p-1.5 rounded-md transition-colors ${
-                showPreview
-                  ? "bg-white/10 text-slate-100"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Globe className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAI((v) => !v)}
-              title="Toggle AI Assistant (Ctrl/⌘L)"
-              className={`p-1.5 rounded-md transition-colors ${
-                showAI
-                  ? "bg-indigo-500/25 text-indigo-200"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* API Key button */}
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className={`ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap ${
-              aiConfigured
-                ? "bg-[#151924] hover:bg-[#1c2233] border-white/[0.08] text-slate-200"
-                : "bg-indigo-500/18 hover:bg-indigo-500/28 border-indigo-400/40 text-indigo-200"
-            }`}
-            title="Configure BYOK AI API keys"
-          >
-            <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
-            <span className="hidden lg:inline">
-              {aiConfigured ? "AI Keys" : "API Key"}
-            </span>
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                aiConfigured ? "bg-emerald-400" : "bg-amber-400"
-              }`}
-            />
-          </button>
-
-          {/* Full-system Dark / White theme toggle */}
-          <button
-            type="button"
-            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            title={
-              theme === "dark"
-                ? "Switch entire IDE to White / Light theme"
-                : "Switch entire IDE to Dark theme"
-            }
-            className="ide-btn p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-white/[0.07]"
-          >
-            {theme === "dark" ? (
-              <Sun className="w-4 h-4" />
-            ) : (
-              <Moon className="w-4 h-4" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              void downloadWorkspaceAsZip(
-                files,
-                workspaceMode === "remote" && remoteHealth
-                  ? remoteHealth.hostname
-                  : template.id
-              )
-            }
-            title="Download workspace as ZIP"
-            className="ide-btn hidden sm:inline-flex items-center gap-1 p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-white/[0.07] text-xs"
-          >
-            <Download className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </header>
-
-      {/* Main Split-Pane IDE Body */}
-      <main className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left: File Explorer */}
-        {showExplorer && (
-          <>
-            <div style={{ width: explorerWidth }} className="shrink-0 h-full">
-              <FileExplorer
-                files={files}
-                emptyDirs={emptyDirs}
-                activeFile={activeFile}
-                dirtyFiles={dirtyFiles}
-                onSelectFile={openFile}
-                onCreateFile={(p) => void handleCreateFile(p)}
-                onCreateFolder={(p) => void handleCreateFolder(p)}
-                onDeletePath={(p) => void handleDeletePath(p)}
-                onRenamePath={(o, n) => void handleRenamePath(o, n)}
-                onUploadFiles={(u) => void handleUploadFiles(u)}
-                onSyncFromSandbox={() => void handleSyncWorkspace()}
-                onDownloadZip={() =>
-                  void downloadWorkspaceAsZip(files, template.id)
-                }
-                isSyncing={isSyncing}
-                workspaceLabel={
-                  workspaceMode === "remote" && remoteHealth
-                    ? `SSH • ${remoteHealth.hostname}`
-                    : "Browser VFS"
-                }
-              />
             </div>
-            <ResizeHandle
-              direction="horizontal"
-              onResize={(delta) =>
-                setExplorerWidth((w) => Math.max(170, Math.min(420, w + delta)))
-              }
-            />
-          </>
-        )}
 
-        {/* Center: Editor + Bottom Terminal */}
-        <div className="flex flex-col flex-1 min-w-[260px] h-full overflow-hidden">
-          <div className="flex-1 min-h-[160px] overflow-hidden">
-            <CodeEditor
-              files={files}
-              openTabs={openTabs}
-              activeFile={activeFile}
-              dirtyFiles={dirtyFiles}
-              theme={theme}
-              autoSave={autoSave}
-              isRunningFile={isRunningFile}
-              onToggleAutoSave={handleToggleAutoSave}
-              onRunActiveFile={(p) => void handleRunActiveFile(p)}
-              onSelectTab={openFile}
-              onCloseTab={handleCloseTab}
-              onChangeContent={handleEditorChange}
-              onSaveFile={handleSaveFile}
-              onCursorChange={setCursor}
-              onAskAIWithFile={handleAskAIWithFile}
-            />
-          </div>
+            {/* Right: Run, Layout Toggles, BYOK AI Key, Theme, Export */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {(topRunLabel ||
+                (workspaceMode === "browser" && template.startCommand)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeFile && topRunLabel) {
+                      void handleRunActiveFile(activeFile);
+                    } else if (template.startCommand) {
+                      setShowTerminal(true);
+                      terminalRef.current?.runCommand(template.startCommand);
+                    }
+                  }}
+                  disabled={isRunningFile}
+                  className="ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-200 text-xs font-medium disabled:opacity-40 whitespace-nowrap"
+                  title="Run active file or project start command"
+                >
+                  {isRunningFile ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Play className="w-3 h-3 fill-current" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {topRunLabel || "Run"}
+                  </span>
+                </button>
+              )}
 
-          {showTerminal && (
-            <>
-              <ResizeHandle
-                direction="vertical"
-                onResize={(delta) =>
-                  setTerminalHeight((h) =>
-                    Math.max(120, Math.min(480, h - delta))
+              {/* Panel toggles */}
+              <div className="flex items-center bg-[#151924] rounded-lg p-0.5 border border-white/[0.07]">
+                <button
+                  type="button"
+                  onClick={() => setShowExplorer((v) => !v)}
+                  title="Toggle Explorer (Ctrl/⌘B)"
+                  className={`p-1.5 rounded-md transition-colors ${
+                    showExplorer
+                      ? "bg-white/10 text-slate-100"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <PanelLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowTerminal((v) => !v)}
+                  title="Toggle Terminal (Ctrl/⌘J)"
+                  className={`p-1.5 rounded-md transition-colors ${
+                    showTerminal
+                      ? "bg-white/10 text-slate-100"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <TerminalIcon className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPreview((v) => !v)}
+                  title="Toggle Live Preview"
+                  className={`p-1.5 rounded-md transition-colors ${
+                    showPreview
+                      ? "bg-white/10 text-slate-100"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAI((v) => !v)}
+                  title="Toggle AI Assistant (Ctrl/⌘L)"
+                  className={`p-1.5 rounded-md transition-colors ${
+                    showAI
+                      ? "bg-indigo-500/25 text-indigo-200"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* API Key button */}
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className={`ide-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap ${
+                  aiConfigured
+                    ? "bg-[#151924] hover:bg-[#1c2233] border-white/[0.08] text-slate-200"
+                    : "bg-indigo-500/18 hover:bg-indigo-500/28 border-indigo-400/40 text-indigo-200"
+                }`}
+                title="Configure BYOK AI API keys"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
+                <span className="hidden lg:inline">
+                  {aiConfigured ? "AI Keys" : "API Key"}
+                </span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    aiConfigured ? "bg-emerald-400" : "bg-amber-400"
+                  }`}
+                />
+              </button>
+
+              {/* Full-system Dark / White theme toggle */}
+              <button
+                type="button"
+                onClick={() =>
+                  setTheme((t) => (t === "dark" ? "light" : "dark"))
+                }
+                title={
+                  theme === "dark"
+                    ? "Switch entire IDE to White / Light theme"
+                    : "Switch entire IDE to Dark theme"
+                }
+                className="ide-btn p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-white/[0.07]"
+              >
+                {theme === "dark" ? (
+                  <Sun className="w-4 h-4" />
+                ) : (
+                  <Moon className="w-4 h-4" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadWorkspaceAsZip(
+                    files,
+                    workspaceMode === "remote" && remoteHealth
+                      ? remoteHealth.hostname
+                      : activeWorkspaceMeta?.name
+                          .toLowerCase()
+                          .replace(/[^a-z0-9]+/g, "-") || template.id
                   )
                 }
-              />
-              <div style={{ height: terminalHeight }} className="shrink-0">
-                <TerminalPanel
-                  ref={terminalRef}
-                  workspaceMode={workspaceMode}
-                  webcontainer={webcontainer}
-                  sandboxStatus={sandboxStatus}
-                  remoteConfig={workspaceMode === "remote" ? remoteConfig : null}
-                  remoteHealth={remoteHealth}
+                title="Download workspace as ZIP"
+                className="ide-btn hidden sm:inline-flex items-center gap-1 p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-white/[0.07] text-xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </header>
+
+          {/* Main Split-Pane IDE Body */}
+          <main className="flex flex-1 min-h-0 overflow-hidden">
+            {/* Left: File Explorer */}
+            {showExplorer && (
+              <>
+                <div style={{ width: explorerWidth }} className="shrink-0 h-full">
+                  <FileExplorer
+                    files={files}
+                    emptyDirs={emptyDirs}
+                    activeFile={activeFile}
+                    dirtyFiles={dirtyFiles}
+                    onSelectFile={openFile}
+                    onCreateFile={(p) => void handleCreateFile(p)}
+                    onCreateFolder={(p) => void handleCreateFolder(p)}
+                    onDeletePath={(p) => void handleDeletePath(p)}
+                    onRenamePath={(o, n) => void handleRenamePath(o, n)}
+                    onUploadFiles={(u) => void handleUploadFiles(u)}
+                    onSyncFromSandbox={() => void handleSyncWorkspace()}
+                    onDownloadZip={() =>
+                      void downloadWorkspaceAsZip(files, template.id)
+                    }
+                    isSyncing={isSyncing}
+                    workspaceLabel={
+                      workspaceMode === "remote" && remoteHealth
+                        ? `SSH • ${remoteHealth.hostname}`
+                        : "Browser IndexedDB"
+                    }
+                  />
+                </div>
+                <ResizeHandle
+                  direction="horizontal"
+                  onResize={(delta) =>
+                    setExplorerWidth((w) =>
+                      Math.max(170, Math.min(420, w + delta))
+                    )
+                  }
+                />
+              </>
+            )}
+
+            {/* Center: Editor + Bottom Terminal */}
+            <div className="flex flex-col flex-1 min-w-[260px] h-full overflow-hidden">
+              <div className="flex-1 min-h-[160px] overflow-hidden">
+                <CodeEditor
+                  files={files}
+                  openTabs={openTabs}
+                  activeFile={activeFile}
+                  dirtyFiles={dirtyFiles}
                   theme={theme}
-                  startCommand={template.startCommand}
-                  onAskAIFixTerminal={handleDebugTerminalWithAI}
+                  autoSave={autoSave}
+                  isRunningFile={isRunningFile}
+                  onToggleAutoSave={handleToggleAutoSave}
+                  onRunActiveFile={(p) => void handleRunActiveFile(p)}
+                  onSelectTab={openFile}
+                  onCloseTab={handleCloseTab}
+                  onChangeContent={handleEditorChange}
+                  onSaveFile={handleSaveFile}
+                  onCursorChange={setCursor}
+                  onAskAIWithFile={handleAskAIWithFile}
                 />
               </div>
-            </>
-          )}
-        </div>
 
-        {/* Right-Center: Live Preview */}
-        {showPreview && (
-          <>
-            <ResizeHandle
-              direction="horizontal"
-              onResize={(delta) =>
-                setPreviewWidth((w) => Math.max(260, Math.min(820, w - delta)))
-              }
-            />
-            <div style={{ width: previewWidth }} className="shrink-0 h-full">
-              <PreviewPanel
-                servers={servers}
-                activePort={activePort}
-                onSelectPort={setActivePort}
-                sandboxStatus={sandboxStatus}
-                files={files}
-                customHtmlPreview={customHtmlPreview}
-                onClearCustomPreview={() => setCustomHtmlPreview(null)}
-                previewError={previewError}
-                onDismissError={() => setPreviewError(null)}
-                onFixErrorWithAI={handleFixErrorWithAI}
-                reloadNonce={reloadNonce}
-                onTriggerReload={() => setReloadNonce((n) => n + 1)}
-              />
+              {showTerminal && (
+                <>
+                  <ResizeHandle
+                    direction="vertical"
+                    onResize={(delta) =>
+                      setTerminalHeight((h) =>
+                        Math.max(120, Math.min(480, h - delta))
+                      )
+                    }
+                  />
+                  <div style={{ height: terminalHeight }} className="shrink-0">
+                    <TerminalPanel
+                      ref={terminalRef}
+                      workspaceMode={workspaceMode}
+                      webcontainer={webcontainer}
+                      sandboxStatus={sandboxStatus}
+                      remoteConfig={
+                        workspaceMode === "remote" ? remoteConfig : null
+                      }
+                      remoteHealth={remoteHealth}
+                      theme={theme}
+                      startCommand={template.startCommand}
+                      onAskAIFixTerminal={handleDebugTerminalWithAI}
+                    />
+                  </div>
+                </>
+              )}
             </div>
-          </>
-        )}
 
-        {/* Far Right: AI Chat Panel */}
-        {showAI && (
-          <>
-            <ResizeHandle
-              direction="horizontal"
-              onResize={(delta) =>
-                setAiWidth((w) => Math.max(280, Math.min(540, w - delta)))
-              }
-            />
-            <div style={{ width: aiWidth }} className="shrink-0 h-full">
-              <AIChatPanel
-                config={aiConfig}
-                messages={messages}
-                isGenerating={isGenerating}
-                activeFile={activeFile}
-                draftPrompt={draftPrompt}
-                onDraftPromptChange={setDraftPrompt}
-                onSendMessage={(p) => void handleSendMessage(p)}
-                onStopGeneration={handleStopGeneration}
-                onClearChat={() => setMessages([])}
-                onToggleMode={(mode) => {
-                  const next = { ...aiConfig, mode };
-                  setAiConfig(next);
-                  saveAIConfig(next);
-                }}
-                onOpenSettings={() => setSettingsOpen(true)}
-                onApplyAction={(mId, act) => void applySingleAction(mId, act)}
-                onApplyAllActions={(mId) => void applyAllActionsForMessage(mId)}
-              />
+            {/* Right-Center: Mini-Browser Preview */}
+            {showPreview && (
+              <>
+                <ResizeHandle
+                  direction="horizontal"
+                  onResize={(delta) =>
+                    setPreviewWidth((w) =>
+                      Math.max(280, Math.min(820, w - delta))
+                    )
+                  }
+                />
+                <div style={{ width: previewWidth }} className="shrink-0 h-full">
+                  <PreviewPanel
+                    servers={servers}
+                    activePort={activePort}
+                    onSelectPort={setActivePort}
+                    sandboxStatus={sandboxStatus}
+                    files={files}
+                    customHtmlPreview={customHtmlPreview}
+                    onClearCustomPreview={() => setCustomHtmlPreview(null)}
+                    previewError={previewError}
+                    onDismissError={() => setPreviewError(null)}
+                    onFixErrorWithAI={handleFixErrorWithAI}
+                    reloadNonce={reloadNonce}
+                    onTriggerReload={() => setReloadNonce((n) => n + 1)}
+                  />
+                </div>
+              </>
+            )}
+
+            {/* Far Right: AI Chat Panel */}
+            {showAI && (
+              <>
+                <ResizeHandle
+                  direction="horizontal"
+                  onResize={(delta) =>
+                    setAiWidth((w) => Math.max(280, Math.min(540, w - delta)))
+                  }
+                />
+                <div style={{ width: aiWidth }} className="shrink-0 h-full">
+                  <AIChatPanel
+                    config={aiConfig}
+                    messages={messages}
+                    isGenerating={isGenerating}
+                    activeFile={activeFile}
+                    draftPrompt={draftPrompt}
+                    onDraftPromptChange={setDraftPrompt}
+                    onSendMessage={(p) => void handleSendMessage(p)}
+                    onStopGeneration={handleStopGeneration}
+                    onClearChat={() => setMessages([])}
+                    onToggleMode={(mode) => {
+                      const next = { ...aiConfig, mode };
+                      setAiConfig(next);
+                      saveAIConfig(next);
+                    }}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                    onApplyAction={(mId, act) =>
+                      void applySingleAction(mId, act)
+                    }
+                    onApplyAllActions={(mId) =>
+                      void applyAllActionsForMessage(mId)
+                    }
+                  />
+                </div>
+              </>
+            )}
+          </main>
+
+          {/* Bottom Status Bar */}
+          <footer className="flex items-center justify-between px-3 h-6 bg-[#0b0e15] border-t border-white/[0.06] text-[11px] text-slate-400 shrink-0 select-none">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    workspaceMode === "remote"
+                      ? "bg-emerald-400"
+                      : sandboxStatus === "ready"
+                      ? "bg-emerald-400"
+                      : "bg-amber-400 animate-pulse"
+                  }`}
+                />
+                {workspaceMode === "remote" && remoteHealth
+                  ? `Remote Linux: ${remoteHealth.hostname} (${remoteHealth.cwd})`
+                  : "Saved locally in browser • JS/TS/Py/SQL/Rb/PHP/Lua"}
+              </span>
+              {servers.length > 0 && (
+                <span className="text-emerald-300 font-mono tabular-nums shrink-0">
+                  {servers.map((s) => `:${s.port}`).join(" ")} live
+                </span>
+              )}
             </div>
-          </>
-        )}
-      </main>
 
-      {/* Bottom Status Bar */}
-      <footer className="flex items-center justify-between px-3 h-6 bg-[#0b0e15] border-t border-white/[0.06] text-[11px] text-slate-400 shrink-0 select-none">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="inline-flex items-center gap-1.5 truncate">
-            <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                workspaceMode === "remote"
-                  ? "bg-emerald-400"
-                  : sandboxStatus === "ready"
-                  ? "bg-emerald-400"
-                  : sandboxStatus === "unsupported" || sandboxStatus === "error"
-                  ? "bg-amber-400"
-                  : "bg-amber-400 animate-pulse"
-              }`}
-            />
-            {workspaceMode === "remote" && remoteHealth
-              ? `Remote Linux: ${remoteHealth.hostname} (${remoteHealth.cwd})`
-              : "Browser Sandbox • JS/TS/Py/SQL/Rb/PHP/Lua"}
-          </span>
-          {servers.length > 0 && (
-            <span className="text-emerald-300 font-mono tabular-nums shrink-0">
-              {servers.map((s) => `:${s.port}`).join(" ")} live
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-3 tabular-nums shrink-0">
-          <button
-            type="button"
-            onClick={handleToggleAutoSave}
-            className="hover:text-slate-100"
-          >
-            Auto-Save: {autoSave ? "On" : "Off"}
-          </button>
-          {activeFile && (
-            <>
-              <span>
-                Ln {cursor.line}, Col {cursor.column}
+            <div className="flex items-center gap-3 tabular-nums shrink-0">
+              <button
+                type="button"
+                onClick={handleToggleAutoSave}
+                className="hover:text-slate-100"
+              >
+                Auto-Save: {autoSave ? "On" : "Off"}
+              </button>
+              {activeFile && (
+                <>
+                  <span>
+                    Ln {cursor.line}, Col {cursor.column}
+                  </span>
+                  <span className="uppercase text-slate-500">
+                    {getMonacoLanguage(activeFile)}
+                  </span>
+                </>
+              )}
+              <span className="hidden md:inline text-slate-500">
+                Ctrl/⌘P Quick Open
               </span>
-              <span className="uppercase text-slate-500">
-                {getMonacoLanguage(activeFile)}
-              </span>
-            </>
-          )}
-          <span className="hidden md:inline text-slate-500">
-            Ctrl/⌘P Quick Open
-          </span>
+            </div>
+          </footer>
         </div>
-      </footer>
+      )}
 
-      {/* Modals */}
+      {/* Shared Modals (work on BOTH Landing Page and IDE) */}
       <AISettingsModal
         open={settingsOpen}
         config={aiConfig}
@@ -1459,7 +1629,7 @@ export function App() {
         open={templateModalOpen}
         currentTemplateId={template.id}
         onClose={() => setTemplateModalOpen(false)}
-        onSelectTemplate={(tpl) => void handleSelectTemplate(tpl)}
+        onSelectTemplate={(tpl) => void handleCreateFromTemplate(tpl)}
       />
 
       <RemoteServerModal
@@ -1470,7 +1640,7 @@ export function App() {
         onConnect={(cfg, health) => void handleConnectRemote(cfg, health)}
         onDisconnect={handleDisconnectRemote}
       />
-    </div>
+    </>
   );
 }
 

@@ -112,6 +112,10 @@ html.light .bg-\[\#0b0e15\] {
   background-color: #f8fafc !important;
 }
 
+html.light .bg-\[\#0e1118\]\/90 {
+  background-color: rgba(248, 250, 252, 0.92) !important;
+}
+
 html.light .bg-\[\#0d1017\],
 html.light .bg-\[\#0a0c12\] {
   background-color: #ffffff !important;
